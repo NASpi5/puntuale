@@ -70,9 +70,9 @@ access by default, give the token's user write access and your phone's user read
 prompt for "Use my location", downloads (data export), and links to maps or websites opened in other apps.
 It stores only your server address; everything else stays on the server, so the app rarely needs updating.
 
-- **Get it**: the *Android app* workflow builds it on GitHub with the official Android SDK. Push a tag
-  (`git tag app-v1.0.0 && git push --tags`) and the APK appears under Releases; or run the workflow by
-  hand and download it from the run's *Artifacts*. Locally: `ANDROID_HOME=... android/build.sh`.
+- **Get it**: download the APK from this repo's Releases page. The *Android app* workflow builds it on
+  GitHub with the official Android SDK: run it from the Actions tab with *release* ticked (or push a tag
+  like `app-v1.0.1`) to publish a new version. Locally: `ANDROID_HOME=... android/build.sh`.
 - **First start** asks for the server address, e.g. `https://myserver.my-tailnet.ts.net:10017`.
   Change it later by long-pressing the app icon → *Server address*.
 - **Notification taps open the app**: set `CLICK_URL=puntuale://open` in `.env` and restart.
