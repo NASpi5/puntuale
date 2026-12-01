@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Puntuale</string>
+    <string name="server_title">Server address</string>
+    <string name="server_message">Your Puntuale address on Tailscale, for example https://myserver.my-tailnet.ts.net:10017</string>
+    <string name="server_invalid">Use the full https:// address from Tailscale Serve.</string>
+    <string name="connect">Connect</string>
+    <string name="shortcut_server">Server address</string>
+    <string name="saving">Saving %1$s to Downloads</string>
+    <string name="download_failed">Could not start the download.</string>
+    <string name="no_app">No app on this phone can open that link.</string>
+</resources>

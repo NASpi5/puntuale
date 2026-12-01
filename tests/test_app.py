@@ -1,0 +1,340 @@
+import asyncio
+import time
+from datetime import datetime, timedelta, timezone
+
+from app import db, live, refdata, reminders, scheduler, stats
+from app.util import hhmm_delay, iso, now_utc, parse_dt, parse_timespan
+
+UTC = timezone.utc
+
+
+def future_day(days=7):
+    return (datetime.now(UTC) + timedelta(days=days)).date().isoformat()
+
+
+# ------------------------------------------------------------------ pure helpers
+
+def test_parsing_helpers():
+    assert iso(parse_dt("2026-12-03 06:25Z")) == "2026-12-03T06:25:00Z"
+    assert iso(parse_dt("2026-12-03 10:05+01:00")) == "2026-12-03T09:05:00Z"
+    assert iso(parse_dt(1764111600000)) == "2025-11-25T23:00:00Z"
+    assert parse_timespan("00:12:00") == 12
+    assert parse_timespan("-00:05:30") == -5.5
+    assert parse_timespan("1.02:00:00") == 1560
+    assert hhmm_delay("2358", "0004") == 6
+    assert hhmm_delay("0440", "0441") == 1
+    assert refdata.flight_key("FR 08346") == "FR8346"
+    assert refdata.flight_key("RYR8346") == "FR8346"
+    assert refdata.flight_key("U28346") == "U28346"
+    assert refdata.flightaware_ident("FR8346") == "RYR8346"
+    assert refdata.flightaware_ident("BA2490") == "BAW2490"
+    assert refdata.airport("BRI")["tz"] == "Europe/Rome"
+    assert refdata.search_stations("liverpool st")[0]["crs"] == "LST"
+
+
+# ------------------------------------------------------------------ flights
+
+def test_flight_lookup_create_stats(client, mock):
+    day = future_day()
+    r = client.post("/api/lookup/flight", json={"number": "FR8346", "date": day})
+    assert r.status_code == 200, r.text
+    cands = r.json()["candidates"]
+    assert len(cands) == 1
+    c = cands[0]
+    assert (c["dep_code"], c["arr_code"], c["airline_icao"]) == ("STN", "BRI", "RYR")
+    assert c["sched_dep"] == f"{day}T06:25:00Z" and c["arr_tz"] == "Europe/Rome"
+
+    r = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8346", "candidate": c, "booking_ref": "ABC123"})
+    assert r.status_code == 200, r.text
+    trip = r.json()
+    kinds = {x["kind"] for x in trip["reminders"]}
+    assert {"night_before", "checkin", "leave"} <= kinds
+
+    st = client.get(f"/api/trips/{trip['id']}/stats").json()
+    labels = [p["label"] for p in st["panels"]]
+    assert any("FlightAware" in l for l in labels) and any("AeroDataBox" in l for l in labels)
+    fa = next(p for p in st["panels"] if p["source"] == "flightaware")
+    assert fa["n"] == 10 and fa["cancelled"] == 1
+    # arrival delays d-2: [3,-2,18,43,-5,10,-2,68,6] -> 6 of 9 within 15 + 1 cancelled -> 6/10
+    assert fa["on_time_pct"] == 60.0
+    adb = [p for p in st["panels"] if p["source"] == "aerodatabox"]
+    assert {p["basis"] for p in adb} == {"arrival", "departure"}
+    assert 70 <= adb[0]["on_time_pct"] <= 80
+    assert st["verdict"]["label"] in ("Often late", "Sometimes late")
+    # FlightAware queried with the ICAO ident and its cost was recorded
+    fa_calls = [c for c in mock.calls if c.url.host == "aeroapi.flightaware.com"]
+    assert fa_calls and fa_calls[0].url.path.endswith("/flights/RYR8346")
+    assert db.get_usage("flightaware")["cost"] > 0
+    # second call is served from cache (no new FlightAware call)
+    n = len(mock.calls)
+    client.get(f"/api/trips/{trip['id']}/stats")
+    assert len([c for c in mock.calls[n:] if c.url.host == "aeroapi.flightaware.com"]) == 0
+    # the list shows the verdict now
+    lst = client.get("/api/trips").json()["trips"]
+    assert lst[0]["verdict"]["label"] == st["verdict"]["label"]
+
+
+def test_flight_budget_guard(client, mock, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "FLIGHTAWARE_BUDGET_USD", 0.0)
+    day = future_day(1)
+    r = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8346", "dep": "STN", "arr": "BRI",
+                                        "dep_time": "06:25", "arr_time": "10:05"})
+    st = client.get(f"/api/trips/{r.json()['id']}/stats").json()
+    assert any("budget" in e for e in st["errors"])
+    assert not [c for c in mock.calls if c.url.host == "aeroapi.flightaware.com"]
+
+
+def test_live_flight_alerts(client, mock):
+    mock.flight_day_offset = 0
+    soon = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(hours=2)
+    trip_id = db.save_trip({
+        "kind": "flight", "code": "FR8346", "airline_icao": "RYR", "dep_code": "STN", "arr_code": "BRI",
+        "dep_name": "London Stansted", "arr_name": "Bari", "dep_tz": "Europe/London", "arr_tz": "Europe/Rome",
+        "sched_dep": iso(soon), "sched_arr": iso(soon + timedelta(hours=2, minutes=40)), "local_date": soon.date().isoformat(),
+        "checklist": [], "options": {},
+    })
+    r = client.get(f"/api/trips/{trip_id}/live?refresh=1").json()
+    assert r["in_window"] is True
+    l = r["live"]
+    assert l["found"] and l["gate"] == "47" and l["dep_delay_now"] == 35
+    titles = [m["title"] for m in mock.ntfy]
+    assert any("delayed 35 min" in t for t in titles), titles
+    assert any(t.startswith("Gate 47") for t in titles), titles
+    assert all(m["click"].endswith(f"#/trip/{trip_id}") for m in mock.ntfy)
+    # same status again -> no duplicate alerts
+    n = len(mock.ntfy)
+    scheduler._last_live.clear()
+    client.get(f"/api/trips/{trip_id}/live?refresh=1")
+    assert len(mock.ntfy) == n
+
+
+def test_diff_alerts_rules():
+    trip = {"kind": "flight", "code": "FR8346", "dep_tz": "Europe/London"}
+    s = db.DEFAULT_SETTINGS
+    a, st = live.diff_alerts(trip, {"found": True, "dep_delay_now": 10, "dep_est": "2026-12-03T06:35:00Z"}, {}, s)
+    assert a == [] and st["bucket"] == 0
+    a, st = live.diff_alerts(trip, {"found": True, "dep_delay_now": 16, "dep_est": "2026-12-03T06:41:00Z"}, st, s)
+    assert len(a) == 1 and "16 min" in a[0]["title"]
+    a, st = live.diff_alerts(trip, {"found": True, "dep_delay_now": 20}, st, s)
+    assert a == []  # same 10-minute bucket
+    a, st = live.diff_alerts(trip, {"found": True, "dep_delay_now": 2}, st, s)
+    assert "back on time" in a[0]["title"]
+    a, st = live.diff_alerts(trip, {"found": True, "cancelled": True}, st, s)
+    assert a[0]["priority"] == 5
+    a, st2 = live.diff_alerts(trip, {"found": True, "arr_act": "2026-12-03T09:00:00Z", "dep_act": "x", "arr_delay_now": -5, "baggage": "3"}, {}, s)
+    assert "arrived" in a[0]["title"] and "Baggage belt 3" in a[0]["message"]
+
+
+# ------------------------------------------------------------------ UK rail
+
+def test_uk_rail_history_and_live(client, mock):
+    day = future_day(3)
+    r = client.post("/api/trips", json={"kind": "uk_rail", "date": day, "dep": "LST", "arr": "SSD", "dep_time": "04:40", "arr_time": "05:27"})
+    assert r.status_code == 200, r.text
+    tid = r.json()["id"]
+    st = client.get(f"/api/trips/{tid}/stats").json()
+    hsp_panel = next(p for p in st["panels"] if p["source"] == "hsp" and "within" in p)
+    assert hsp_panel["within"] == {"1": 60.0, "5": 85.0, "15": 95.0} and hsp_panel["n"] == 20
+    body = next(c for c in mock.calls if c.url.path.endswith("/serviceMetrics")).content
+    assert b'"from_time":"0440"' in body.replace(b" ", b"") and b'"to_time":"0441"' in body.replace(b" ", b"")
+    for _ in range(50):  # background per-run details
+        if db.row("SELECT COUNT(*) AS n FROM observations WHERE source='hsp'")["n"] == 3:
+            break
+        time.sleep(0.05)
+    st = client.get(f"/api/trips/{tid}/stats").json()
+    runs = next(p for p in st["panels"] if p["label"].startswith("Per-run"))
+    assert runs["n"] == 3 and runs["cancelled"] == 1 and runs["median"] == 3.0
+
+    # live board: move the trip to ~1 h from now
+    soon = datetime.now(UTC).replace(second=0, microsecond=0) + timedelta(minutes=60)
+    db.save_trip({"sched_dep": iso(soon), "sched_arr": iso(soon + timedelta(minutes=47))}, tid)
+    mock.ldb_board = lambda: {"trainServices": [{**Mock_ldb_service(), "std": soon.astimezone(_lon()).strftime("%H:%M"),
+                                                 "etd": (soon + timedelta(minutes=12)).astimezone(_lon()).strftime("%H:%M")}]}
+    lv = client.get(f"/api/trips/{tid}/live?refresh=1").json()["live"]
+    assert lv["found"] and lv["platform"] == "5" and lv["dep_delay_now"] == 12
+    titles = [m["title"] for m in mock.ntfy]
+    assert any("delayed 12 min" in t for t in titles) and any(t.startswith("Platform 5") for t in titles)
+
+
+def Mock_ldb_service():
+    return {"platform": "5", "operator": "Stansted Express", "isCancelled": False,
+            "subsequentCallingPoints": [{"callingPoint": [{"locationName": "Stansted Airport", "crs": "SSD", "st": "05:27", "et": "05:39"}]}]}
+
+
+def _lon():
+    from zoneinfo import ZoneInfo
+    return ZoneInfo("Europe/London")
+
+
+def test_hsp_gateway_errors_are_reported(client, mock):
+    mock.hsp_fail = True
+    r = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(2), "dep": "LST", "arr": "SSD", "dep_time": "04:40"})
+    st = client.get(f"/api/trips/{r.json()['id']}/stats").json()
+    assert any("504" in e for e in st["errors"])
+
+
+# ------------------------------------------------------------------ Italian trains
+
+def test_italian_train(client, mock):
+    day = future_day(5)
+    res = client.post("/api/lookup/it-train", json={"number": "2549", "date": day}).json()
+    c = res["candidates"][0]
+    assert c["origin_code"] == "S11119" and [s["name"] for s in c["stops"]] == ["Bari Centrale", "Gioia Del Colle", "Taranto"]
+    r = client.post("/api/trips", json={"kind": "it_rail", "date": day, "number": "2549", "origin_code": "S11119",
+                                        "origin_name": "BARI CENTRALE", "dep_name": "Bari Centrale", "arr_name": "Taranto",
+                                        "dep_code": "S11119", "arr_code": "S11126", "dep_time": "07:05", "arr_time": "08:25"})
+    assert r.status_code == 200, r.text
+    tid = r.json()["id"]
+    trips = [db.get_trip(tid)]
+    n = asyncio.run(scheduler.record_italian_runs(trips, now_utc().date().isoformat()))
+    assert n == 1
+    st = client.get(f"/api/trips/{tid}/stats").json()
+    p = st["panels"][0]
+    assert p["n"] == 1 and p["recent"][0]["delay"] == 7.0
+    assert st["verdict"]["label"] == "Too few runs to judge"
+
+
+# ------------------------------------------------------------------ routes & leave time
+
+def test_routes_home_and_centre(client, mock):
+    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    day = future_day(10)
+    r = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8347", "dep": "BRI", "arr": "STN",
+                                        "dep_time": "10:35", "arr_time": "12:20"})
+    tid = r.json()["id"]
+    rt = client.get(f"/api/trips/{tid}/routes").json()
+    kinds = [x["kind"] for x in rt["onward"]["routes"]]
+    assert kinds == ["home", "centre"]
+    home = rt["onward"]["routes"][0]
+    assert home["provider"] == "tfl" and home["options"][0]["minutes"] == 52 and home["options"][0]["fare"] == 21.4
+    tfl_call = next(c for c in mock.calls if c.url.host == "api.tfl.gov.uk")
+    assert "51.519,-0.127" in str(tfl_call.url)  # home rounded to ~100 m before leaving the Pi
+
+    r = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8346", "dep": "STN", "arr": "BRI",
+                                        "dep_time": "06:25", "arr_time": "10:05"})
+    t = r.json()
+    leave = t["options"]["leave"]
+    # departs 06:25 (GMT), be at the airport 120 min early -> arrive by 04:25 -> TfL: 03:20 -> 04:12
+    assert leave["at"] == f"{day}T03:20:00Z" and leave["summary"] == "Central + Stansted Express"
+    assert leave["estimated"] is False
+    lv = next(x for x in t["reminders"] if x["kind"] == "leave")
+    assert lv["due"] == f"{day}T03:10:00Z" and lv["title"].startswith("Leave by 03:20 for")
+    rt = client.get(f"/api/trips/{t['id']}/routes").json()
+    centre = next(x for x in rt["onward"]["routes"] if x["kind"] == "centre")
+    assert centre["provider"] == "transitous" and centre["label"] == "Bari centre"
+    legs = centre["options"][0]["legs"]
+    assert [l["mode"] for l in legs] == ["walk", "rail", "walk"] and legs[1]["line"] == "FM2" and legs[2]["minutes"] == 4
+    assert any(c.url.path == "/api/v7/plan" for c in mock.calls) and any(c.url.path == "/api/v6/plan" for c in mock.calls)
+
+
+def test_place_search_postcode(client, mock):
+    res = client.get("/api/search/places?q=WC1B 3DG").json()["results"]
+    assert res[0]["type"] == "POSTCODE" and abs(res[0]["lat"] - 51.5194) < 1e-6
+
+
+# ------------------------------------------------------------------ reminders
+
+def test_scheduler_sends_due_reminders(client, mock):
+    day = future_day(2)
+    r = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8346", "dep": "STN", "arr": "BRI",
+                                        "dep_time": "06:25", "arr_time": "10:05"})
+    tid = r.json()["id"]
+    client.post(f"/api/trips/{tid}/reminders", json={"text": "Don't forget your passport", "offset_min": -60})
+    nb = db.row("SELECT * FROM reminders WHERE trip_id=? AND kind='night_before'", (tid,))
+    db.execute("UPDATE reminders SET due=? WHERE id=?", (iso(now_utc() - timedelta(minutes=1)), nb["id"]))
+    old = db.row("SELECT * FROM reminders WHERE trip_id=? AND kind='checkin'", (tid,))
+    db.execute("UPDATE reminders SET due=? WHERE id=?", (iso(now_utc() - timedelta(hours=5)), old["id"]))
+    sent = asyncio.run(scheduler.send_due_reminders())
+    assert sent == 1
+    msg = mock.ntfy[-1]
+    assert msg["topic"] == "travel" and "FR8346" in msg["title"] and "passport" in msg["message"].lower()
+    assert "Pack: Passport" in msg["message"] and "Booking ref" not in msg["message"]
+    assert db.row("SELECT status FROM reminders WHERE id=?", (nb["id"],))["status"] == "sent"
+    assert db.row("SELECT status FROM reminders WHERE id=?", (old["id"],))["status"] == "skipped"
+    # ticking "Passport" removes it from the next push
+    trip = client.get(f"/api/trips/{tid}").json()
+    cl = trip["checklist"]
+    cl[0]["done"] = True
+    client.put(f"/api/trips/{tid}", json={"checklist": cl})
+    rem = db.row("SELECT * FROM reminders WHERE trip_id=? AND kind='leave'", (tid,))
+    out = reminders.render(rem, db.get_trip(tid))
+    assert "Passport" not in out["message"] and "Boarding pass" in out["message"]
+
+
+def test_disabled_reminder_kinds_stay_disabled_after_edit(client, mock):
+    r = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(4), "dep": "LST", "arr": "SSD", "dep_time": "04:40"})
+    t = r.json()
+    nb = next(x for x in t["reminders"] if x["kind"] == "night_before")
+    client.put(f"/api/reminders/{nb['id']}", json={"enabled": False})
+    t2 = client.put(f"/api/trips/{t['id']}", json={"dep_time": "05:10"}).json()
+    nb2 = next(x for x in t2["reminders"] if x["kind"] == "night_before")
+    assert nb2["enabled"] == 0
+    dep = next(x for x in t2["reminders"] if x["kind"] == "departing_soon")
+    assert dep["due"].endswith("T04:50:00Z")
+
+
+def test_afternoon_departure_gets_morning_reminder():
+    trip = {"kind": "flight", "sched_dep": "2026-12-03T17:30:00Z", "dep_tz": "Europe/London", "options": {}}
+    plan = reminders.plan_auto(trip, db.DEFAULT_SETTINGS)
+    nb = next(p for p in plan if p["kind"] == "night_before")
+    assert iso(nb["due"]) == "2026-12-03T08:30:00Z"
+
+
+# ------------------------------------------------------------------ app shell & data
+
+def test_static_and_export_wipe(client, mock):
+    r = client.get("/")
+    assert r.status_code == 200 and "Puntuale" in r.text and "script-src 'self'" in r.headers["content-security-policy"]
+    assert client.get("/manifest.webmanifest").headers["content-type"].startswith("application/manifest+json")
+    assert client.get("/icons/icon-192.png").status_code == 200
+    client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(4), "dep": "LST", "arr": "SSD", "dep_time": "04:40"})
+    assert len(client.get("/api/export").json()["trips"]) == 1
+    assert client.post("/api/wipe", json={"confirm": "nope"}).status_code == 400
+    assert client.post("/api/wipe", json={"confirm": "DELETE"}).json()["ok"]
+    assert client.get("/api/trips").json()["trips"] == []
+
+
+def test_bad_input_is_a_400(client, mock):
+    r = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(4), "dep": "ZZZ", "arr": "SSD", "dep_time": "04:40"})
+    assert r.status_code == 400 and "Unknown station" in r.json()["detail"]
+    r = client.post("/api/trips", json={"kind": "flight", "date": future_day(4), "number": "FR8346", "dep": "XXX", "arr": "BRI", "dep_time": "06:25"})
+    assert r.status_code == 400
+
+
+def test_leave_estimate_keeps_route_shape(client, mock):
+    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    mock.tfl_offset_days = -5  # planner answers for the wrong day: fall back to an estimate
+    day = future_day(12)
+    t = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8346", "dep": "STN", "arr": "BRI",
+                                        "dep_time": "06:25"}).json()
+    leave = t["options"]["leave"]
+    assert leave["estimated"] is True and leave["summary"] == "Central + Stansted Express"
+    assert leave["at"] == f"{day}T03:33:00Z" and leave["minutes"] == 52
+
+
+def test_no_way_home_on_outbound_trip(client, mock):
+    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    t = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(3), "dep": "LST", "arr": "SSD",
+                                        "dep_time": "04:40", "arr_time": "05:27"}).json()
+    rt = client.get(f"/api/trips/{t['id']}/routes").json()
+    assert rt["onward"]["routes"] == [] and "away from your saved places" in rt["onward"]["note"]
+    assert rt["leave"]["from"] == "Home"
+    back = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(4), "dep": "SSD", "arr": "LST",
+                                           "dep_time": "21:30", "arr_time": "22:17"}).json()
+    rt = client.get(f"/api/trips/{back['id']}/routes").json()
+    assert [x["kind"] for x in rt["onward"]["routes"]] == ["home"]
+    # heading home from the airport: no "leave Home by…" and no packing nag, just "train in 20 min"
+    assert rt["leave"] is None
+    assert [r["kind"] for r in back["reminders"]] == ["departing_soon"]
+    out = next(x for x in client.get("/api/trips").json()["trips"] if x["id"] == t["id"])
+    assert {r["kind"] for r in client.get(f"/api/trips/{out['id']}").json()["reminders"]} >= {"night_before", "leave"}
+
+
+def test_export_download_and_app_click_links(client, mock, monkeypatch):
+    from app import config
+    r = client.get("/api/export?download=1")
+    assert r.status_code == 200 and r.headers["content-disposition"].startswith('attachment; filename="puntuale-export-')
+    assert "trips" in r.json()
+    monkeypatch.setattr(config, "CLICK_URL", "puntuale://open")
+    assert reminders.click_url(5) == "puntuale://open/#/trip/5"
