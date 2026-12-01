@@ -1,0 +1,132 @@
+# Puntuale
+
+A private trip companion that runs on your own server and installs on your phone as an app.
+
+- **How often is it late?** Real delay history for the flight or train you're about to take:
+  share on time, typical delay, how often it's 30+ min late or cancelled, and the last runs as a bar chart.
+- **Reminders** pushed through your own ntfy: pack list and passport the night before (same morning for
+  afternoon departures), online check-in, time to leave (worked out from your home with live journey
+  planning), "train in 20 min" with the platform, plus your own ("don't forget your passport", 1 day before…).
+- **Live alerts on travel day**: delays, cancellations, gate or platform, and "landed" with the way home.
+- **Getting there and onward**: the main public-transport options from where you arrive to your home,
+  where you're staying, or the city centre. TfL inside London, Transitous everywhere else.
+- **Private by design**: everything (trips, booking refs, places, history) lives in one SQLite file on your
+  server. No accounts, analytics, CDNs or third-party scripts. Providers only ever see flight numbers,
+  station codes and coordinates (your own places are rounded to ~100 m first).
+
+## Data sources
+
+| What | Source | Cost | Key |
+|---|---|---|---|
+| Flight history (last ~10 days of real times) + live status | [FlightAware AeroAPI](https://www.flightaware.com/aeroapi/portal) Personal tier | First $5/month free; app caps itself at `FLIGHTAWARE_BUDGET_USD` | `FLIGHTAWARE_API_KEY` |
+| Flight long-run delay stats (median, percentiles), flight lookup by number + date | [AeroDataBox](https://aerodatabox.com/) via RapidAPI or API.Market | Free tier (small) | `AERODATABOX_API_KEY` |
+| UK rail history (up to a year per service) | National Rail HSP on the [Rail Data Marketplace](https://raildata.org.uk/) | Free | `HSP_API_KEY` |
+| UK rail live departures and platforms | Darwin Live Departure Board on the Rail Data Marketplace | Free | `LDB_API_KEY` |
+| Italian trains (live) | Trenitalia ViaggiaTreno (unofficial) | Free, no key | – |
+| Journeys in London | [TfL Unified API](https://api-portal.tfl.gov.uk/) | Free (key optional) | `TFL_APP_KEY` |
+| Journeys elsewhere, address search | [Transitous](https://transitous.org/api/) | Free for open-source, non-commercial apps | `TRANSITOUS_CONTACT` |
+| UK postcode lookup | postcodes.io | Free, no key | – |
+
+Every source is optional: the app shows what it has and says what's missing.
+
+Notes on the data:
+- Trenitalia publishes no delay history, so Puntuale records every run of the Italian trains you track,
+  from the day you add the trip. The picture sharpens each day.
+- FlightAware's Personal tier only reaches ~10 days back; Puntuale keeps every finished flight it sees,
+  so history for routes you fly grows over time.
+- AeroDataBox's on-time share is estimated from its delay percentiles (marked "about").
+
+## Deploy (Raspberry Pi / any Docker host)
+
+```sh
+# 1. Put the folder on the server, e.g. ~/docker/puntuale, then:
+cd ~/docker/puntuale
+mkdir -p data
+cp .env.example .env && nano .env        # keys, ntfy token, PUBLIC_URL
+
+# 2. Build and start (listens on 127.0.0.1:8330 only)
+docker compose up -d --build
+docker logs -f puntuale
+
+# 3. HTTPS on your tailnet (needed to install it on the phone). Pick a free port:
+tailscale serve status
+sudo tailscale serve --bg --https=10017 http://127.0.0.1:8330
+```
+
+**Phone**: open `https://<server>.<tailnet>.ts.net:10017` in your browser and use *Install app* /
+*Add to Home screen*. Then in Settings: add Home ("Use my location" never leaves your phone and server)
+and tap *Send a test*.
+
+**ntfy**: subscribe to the topic (`NTFY_TOPIC`, default `travel`) in the ntfy app. If your server denies
+access by default, give the token's user write access and your phone's user read access, e.g.
+`docker exec ntfy ntfy access <user> travel rw`.
+
+**Updating**: replace the files, then `docker compose up -d --build`. Your data stays in `./data`
+(back it up with the rest of the folder).
+
+## Android app (optional)
+
+`android/` is a small native shell around the web app: its own icon and window, back button, location
+prompt for "Use my location", downloads (data export), and links to maps or websites opened in other apps.
+It stores only your server address; everything else stays on the server, so the app rarely needs updating.
+
+- **Get it**: the *Android app* workflow builds it on GitHub with the official Android SDK. Push a tag
+  (`git tag app-v1.0.0 && git push --tags`) and the APK appears under Releases; or run the workflow by
+  hand and download it from the run's *Artifacts*. Locally: `ANDROID_HOME=... android/build.sh`.
+- **First start** asks for the server address, e.g. `https://myserver.my-tailnet.ts.net:10017`.
+  Change it later by long-pressing the app icon → *Server address*.
+- **Notification taps open the app**: set `CLICK_URL=puntuale://open` in `.env` and restart.
+- **Updates over the top** need the same signing key every time. Make one once, keep it safe, and add it
+  to the repo as Actions secrets `ANDROID_KEYSTORE_B64` and `ANDROID_KEYSTORE_PASSWORD`:
+
+  ```sh
+  keytool -genkeypair -keystore puntuale.jks -alias puntuale -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Puntuale"
+  base64 -w0 puntuale.jks   # paste as ANDROID_KEYSTORE_B64
+  ```
+
+  Without them each build gets a throwaway key, so uninstall the old app before installing a new one.
+
+## Publishing the code (needed for Transitous)
+
+Transitous only serves open-source, non-commercial apps, sends no keys, and asks for a contact in the
+User-Agent. Publish this folder (MIT licence included) and point `TRANSITOUS_CONTACT` at it:
+
+```sh
+git init -b main && git add . && git commit -m "Puntuale"
+gh repo create puntuale --public --source . --push
+```
+
+`.env` and `data/` are git-ignored, so keys and trips stay off GitHub. Keep `TRANSITOUS_CONTACT`
+empty until the repo is public; London routing (TfL) works without it.
+
+## Troubleshooting
+
+Raw provider answers, to compare with what the app shows (from the server):
+
+```sh
+curl -s 'http://127.0.0.1:8330/api/debug/flightaware?ident=RYR8346' | head -c 2000
+curl -s 'http://127.0.0.1:8330/api/debug/aerodatabox?number=FR8346&delays=1'
+curl -s 'http://127.0.0.1:8330/api/debug/hsp?from=LST&to=SSD&from_time=0440&to_time=0441&from_date=2026-11-01&to_date=2026-11-27&days=WEEKDAY'
+curl -s 'http://127.0.0.1:8330/api/debug/ldb?crs=LST&to=SSD'
+curl -s 'http://127.0.0.1:8330/api/debug/viaggiatreno?number=9580'
+```
+
+The Rail Data Marketplace gateway is slow at times and allows ~1 request/second; HSP calls are spaced and
+retried, and per-run details load in the background.
+
+## Development
+
+```sh
+pip install -r requirements-dev.txt
+pytest                       # all providers are mocked, no network needed
+DATA_DIR=./data uvicorn app.main:app --reload --port 8330
+```
+
+## Credits and licences
+
+Puntuale is MIT-licensed. Rail data: National Rail Enquiries (Darwin, HSP). Journey planning powered by
+TfL Open Data (contains OS data © Crown copyright and database rights) and [Transitous](https://transitous.org/sources/)
+(© OpenStreetMap contributors). Airports: [mwgg/Airports](https://github.com/mwgg/Airports) (MIT).
+GB stations: [davwheat/uk-railway-stations](https://github.com/davwheat/uk-railway-stations) (ODbL; the
+derived `app/data/uk_stations.json` stays under the ODbL). Flight data: FlightAware, AeroDataBox.
+Icons adapted from Material Symbols (Apache 2.0).

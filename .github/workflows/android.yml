@@ -1,0 +1,38 @@
+name: Android app
+
+# Push a tag like app-v1.0.0 to publish an APK on the Releases page.
+# Run it by hand from the Actions tab to just build one (download it under "Artifacts").
+on:
+  push:
+    tags: ["app-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build and sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: puntuale-apk
+          path: android/out/
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/app-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" android/out/*.apk android/out/*.sha256 \
+            --title "Puntuale app ${GITHUB_REF_NAME#app-v}" \
+            --notes "Android app for your self-hosted Puntuale server. Install the APK, then enter your server's https address."

@@ -1,0 +1,73 @@
+"""Runtime configuration, read once from environment variables (see .env.example)."""
+import os
+
+APP_NAME = "Puntuale"
+VERSION = "1.0.0"
+
+
+def env(name, default=None):
+    value = os.environ.get(name)
+    return value if value not in (None, "") else default
+
+
+def env_float(name, default):
+    try:
+        return float(env(name, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def env_int(name, default):
+    try:
+        return int(env(name, default))
+    except (TypeError, ValueError):
+        return int(default)
+
+
+DATA_DIR = env("DATA_DIR", "/data")
+DB_PATH = os.path.join(DATA_DIR, "puntuale.db")
+HOST = env("HOST", "127.0.0.1")
+PORT = env_int("PORT", 8330)
+PUBLIC_URL = (env("PUBLIC_URL", "") or "").rstrip("/")
+# Where tapping a notification goes. Set to puntuale://open to open the Android app instead of the browser.
+CLICK_URL = (env("CLICK_URL", "") or PUBLIC_URL).rstrip("/")
+HOME_TZ = env("HOME_TZ", "Europe/London")
+SCHEDULER_ENABLED = env("SCHEDULER_ENABLED", "1") == "1"
+
+# ntfy (your self-hosted server)
+NTFY_URL = (env("NTFY_URL", "http://127.0.0.1:8092") or "").rstrip("/")
+NTFY_TOPIC = env("NTFY_TOPIC", "travel")
+NTFY_TOKEN = env("NTFY_TOKEN")
+
+# FlightAware AeroAPI (Personal tier: first $5 of queries each month are free)
+FLIGHTAWARE_API_KEY = env("FLIGHTAWARE_API_KEY")
+FLIGHTAWARE_URL = env("FLIGHTAWARE_URL", "https://aeroapi.flightaware.com/aeroapi").rstrip("/")
+FLIGHTAWARE_BUDGET_USD = env_float("FLIGHTAWARE_BUDGET_USD", 4.50)
+
+# AeroDataBox (via RapidAPI or API.Market)
+AERODATABOX_API_KEY = env("AERODATABOX_API_KEY")
+AERODATABOX_VIA = (env("AERODATABOX_VIA", "rapidapi") or "rapidapi").lower()
+AERODATABOX_MAX_CALLS = env_int("AERODATABOX_MAX_CALLS_PER_MONTH", 200)
+
+# Rail Data Marketplace (raildata.org.uk): Historic Service Performance + Live Departure Board
+HSP_API_KEY = env("HSP_API_KEY")
+HSP_URL = env("HSP_URL", "https://api1.raildata.org.uk/1010-historical-service-performance-_hsp_v1/api/v1").rstrip("/")
+LDB_API_KEY = env("LDB_API_KEY")
+LDB_URL = env("LDB_URL", "https://api1.raildata.org.uk/1010-live-departure-board-dep/LDBWS/api/20220120").rstrip("/")
+
+# Trenitalia ViaggiaTreno (unofficial, no key)
+VIAGGIATRENO_URL = env("VIAGGIATRENO_URL", "https://www.viaggiatreno.it/infomobilita/resteasy/viaggiatreno").rstrip("/")
+ITALIAN_TRAINS_ENABLED = env("ITALIAN_TRAINS_ENABLED", "1") == "1"
+
+# TfL Unified API (app key optional, raises rate limits)
+TFL_APP_KEY = env("TFL_APP_KEY")
+
+# Transitous (MOTIS 2). Its usage policy requires an open-source app and a contact in the User-Agent.
+TRANSITOUS_URL = env("TRANSITOUS_URL", "https://api.transitous.org").rstrip("/")
+TRANSITOUS_CONTACT = env("TRANSITOUS_CONTACT")  # e.g. https://github.com/<you>/puntuale or an email
+TRANSITOUS_MAX_PLANS_PER_DAY = env_int("TRANSITOUS_MAX_PLANS_PER_DAY", 150)
+
+
+def user_agent():
+    contact = TRANSITOUS_CONTACT or "self-hosted"
+    return f"{APP_NAME}/{VERSION} (+{contact})"

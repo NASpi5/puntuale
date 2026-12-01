@@ -1,0 +1,175 @@
+"""'Ways home / to the centre' and 'getting there': TfL inside London, Transitous elsewhere."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta
+
+from . import db
+from .providers import tfl, transitous
+from .providers.http import ProviderError
+from .util import haversine_km, in_london, iso, now_utc, parse_dt, round_coord
+
+log = logging.getLogger("puntuale.routing")
+NEAR_KM = 150
+
+
+def _bucket(dt: datetime) -> str:
+    return dt.strftime("%Y%m%d%H") + ("00" if dt.minute < 30 else "30")
+
+
+async def route(src: dict, dst: dict, when_utc: datetime, refresh: bool = False, arrive_by: bool = False) -> dict:
+    """src/dst: {name, lat, lon, private?}. Private points (your places) are rounded to ~110 m."""
+    def pt(p):
+        if p.get("private"):
+            return round_coord(p["lat"]), round_coord(p["lon"])
+        return round(p["lat"], 5), round(p["lon"], 5)
+
+    (flat, flon), (tlat, tlon) = pt(src), pt(dst)
+    key = f"route-{flat},{flon}-{tlat},{tlon}-{_bucket(when_utc)}{'-arr' if arrive_by else ''}"
+    if not refresh:
+        hit = db.cache_get(key, 6 * 3600)
+        if hit is not None:
+            return hit
+    dist = haversine_km(flat, flon, tlat, tlon)
+    result = {"from": src.get("name"), "to": dst.get("name"), "km": round(dist, 1), "options": [],
+              "provider": None, "error": None, "when": iso(when_utc)}
+    use_tfl = (in_london(flat, flon) or in_london(tlat, tlon)) and dist < 100
+    errors = []
+    if use_tfl:
+        try:
+            result["options"] = await tfl.journeys(flat, flon, tlat, tlon, when_utc, arrive_by)
+            result["provider"] = "tfl"
+        except ProviderError as exc:
+            errors.append(f"TfL: {exc.message}")
+    if not result["options"]:
+        if transitous.configured():
+            try:
+                result["options"] = await transitous.plan(flat, flon, tlat, tlon, when_utc, arrive_by)
+                result["provider"] = "transitous"
+            except ProviderError as exc:
+                errors.append(f"Transitous: {exc.message}")
+        elif not use_tfl:
+            errors.append("Set TRANSITOUS_CONTACT to get live options outside London.")
+    if not result["options"]:
+        result["error"] = "; ".join(errors) or "No public transport options found."
+    db.cache_put(key, result)
+    return result
+
+
+def places() -> list[dict]:
+    return db.rows("SELECT * FROM places ORDER BY is_home DESC, id")
+
+
+def nearest_place(lat, lon, max_km: float = NEAR_KM) -> dict | None:
+    best, best_d = None, max_km
+    for p in places():
+        d = haversine_km(lat, lon, p["lat"], p["lon"])
+        if d <= best_d:
+            best, best_d = p, d
+    return best
+
+
+async def city_centre(city: str | None, near: tuple[float, float]) -> dict | None:
+    settings = db.get_settings()
+    if not city:
+        return None
+    if city.strip().lower() == "london" or in_london(*near):
+        c = settings["london_centre"]
+        return {"name": f"Central London ({c['name']})", "lat": c["lat"], "lon": c["lon"]}
+    key = f"centre-{city.lower()}"
+    hit = db.cache_get(key, 60 * 86400)
+    if hit:
+        return hit
+    if not transitous.configured():
+        return None
+    try:
+        matches = await transitous.geocode(city, near=near, place_type="PLACE", limit=5)
+    except ProviderError as exc:
+        log.info("centre geocode failed: %s", exc.message)
+        return None
+    for m in matches:
+        if m.get("lat") is not None and haversine_km(near[0], near[1], m["lat"], m["lon"]) < 80:
+            out = {"name": f"{city} centre", "lat": m["lat"], "lon": m["lon"]}
+            db.cache_put(key, out)
+            return out
+    return None
+
+
+async def ways_from_arrival(trip: dict, refresh: bool = False, live: dict | None = None) -> dict:
+    if trip.get("arr_lat") is None:
+        return {"from": trip.get("arr_name"), "routes": [], "note": "Arrival location unknown."}
+    arrival = {"name": trip.get("arr_name") or trip.get("arr_code"), "lat": trip["arr_lat"], "lon": trip["arr_lon"]}
+    arr_time = parse_dt((live or {}).get("arr_est")) or parse_dt(trip.get("sched_arr")) \
+        or parse_dt(trip["sched_dep"]) + timedelta(hours=2)
+    exit_min = 25 if trip["kind"] == "flight" else 3
+    when = max(arr_time + timedelta(minutes=exit_min), now_utc())
+    targets = []
+    if trip.get("stay_lat") is not None:
+        targets.append(("stay", trip.get("stay_name") or "Where you're staying",
+                        {"name": trip.get("stay_name"), "lat": trip["stay_lat"], "lon": trip["stay_lon"], "private": True}))
+    home = nearest_place(arrival["lat"], arrival["lon"])
+    # Skip "home" when the trip takes you away from it (e.g. the train out to the airport).
+    if home and trip.get("dep_lat") is not None and \
+            haversine_km(trip["dep_lat"], trip["dep_lon"], home["lat"], home["lon"]) < \
+            haversine_km(arrival["lat"], arrival["lon"], home["lat"], home["lon"]):
+        home = None
+    if home:
+        targets.append(("home", home["name"], {"name": home["name"], "lat": home["lat"], "lon": home["lon"], "private": True}))
+    if trip["kind"] == "flight":
+        centre = await city_centre(trip.get("arr_city"), (arrival["lat"], arrival["lon"]))
+        if centre and haversine_km(arrival["lat"], arrival["lon"], centre["lat"], centre["lon"]) > 2:
+            targets.append(("centre", centre["name"], centre))
+    results = await asyncio.gather(*(route(arrival, dst, when, refresh) for _, _, dst in targets))
+    routes = []
+    for (kind, label, dst), res in zip(targets, results):
+        routes.append({"kind": kind, "label": label, "lat": dst["lat"], "lon": dst["lon"], **res})
+    note = None
+    if not targets:
+        note = ("Add a home or place in Settings (or a 'staying at' address on the trip) to see ways onward."
+                if not places() else "No onward routes for this trip: it takes you away from your saved places.")
+    return {"from": arrival["name"], "when": iso(when), "routes": routes, "note": note}
+
+
+def homeward(trip: dict) -> bool:
+    """True when the trip brings you back toward one of your places (e.g. the train home from the airport)."""
+    if trip.get("dep_lat") is None or trip.get("arr_lat") is None:
+        return False
+    place = nearest_place(trip["arr_lat"], trip["arr_lon"])
+    if not place:
+        return False
+    return haversine_km(trip["dep_lat"], trip["dep_lon"], place["lat"], place["lon"]) > \
+        haversine_km(trip["arr_lat"], trip["arr_lon"], place["lat"], place["lon"])
+
+
+async def getting_there(trip: dict, buffer_min: int, refresh: bool = False) -> dict | None:
+    """Latest sensible way from your nearest place to the departure point, arriving buffer_min early."""
+    if trip.get("dep_lat") is None:
+        return None
+    home = nearest_place(trip["dep_lat"], trip["dep_lon"])
+    if not home:
+        return None
+    # A trip that heads toward this place (airport train home) doesn't start from it.
+    if trip.get("arr_lat") is not None and \
+            haversine_km(home["lat"], home["lon"], trip["arr_lat"], trip["arr_lon"]) < \
+            haversine_km(home["lat"], home["lon"], trip["dep_lat"], trip["dep_lon"]):
+        return None
+    dep = parse_dt(trip["sched_dep"])
+    target_arrival = dep - timedelta(minutes=buffer_min)
+    src = {"name": home["name"], "lat": home["lat"], "lon": home["lon"], "private": True}
+    dst = {"name": trip.get("dep_name"), "lat": trip["dep_lat"], "lon": trip["dep_lon"]}
+    # Arrive-by search, then take the latest option that still gets there in time.
+    res = await route(src, dst, target_arrival, refresh, arrive_by=True)
+    slack = timedelta(minutes=2)
+    good = [o for o in res.get("options") or []
+            if parse_dt(o.get("end")) and parse_dt(o.get("start"))
+            and target_arrival - timedelta(hours=3) <= parse_dt(o["end"]) <= target_arrival + slack]
+    best = max(good, key=lambda o: o["start"]) if good else None
+    if best is None and res.get("options"):
+        # Timetable didn't line up (e.g. far-future date): keep the fastest route's shape, shift it to arrive on time.
+        fastest = min(res["options"], key=lambda o: o.get("minutes") or 10 ** 6)
+        mins = fastest.get("minutes") or 0
+        best = {**fastest, "start": iso(target_arrival - timedelta(minutes=mins)), "end": iso(target_arrival),
+                "estimated": True}
+    return {"from": home["name"], "provider": res.get("provider"), "error": res.get("error"),
+            "target_arrival": iso(target_arrival), "best": best, "options": res.get("options") or []}

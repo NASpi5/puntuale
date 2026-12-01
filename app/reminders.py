@@ -1,0 +1,182 @@
+"""Reminder planning ('don't forget your passport') and rendering at send time."""
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime, time, timedelta
+
+from . import config, db, routing
+from .providers.http import ProviderError
+from .util import iso, now_utc, parse_dt, parse_hhmm, tz
+
+log = logging.getLogger("puntuale.reminders")
+KIND_ICON = {"flight": "✈️", "uk_rail": "🚆", "it_rail": "🚄"}
+
+
+def fmt_local(dt_iso: str | None, zone: str | None, with_day: bool = False) -> str:
+    dt = parse_dt(dt_iso)
+    if not dt:
+        return "?"
+    loc = dt.astimezone(tz(zone))
+    return loc.strftime("%a %d %b %H:%M") if with_day else loc.strftime("%H:%M")
+
+
+def fmt_minutes(m) -> str:
+    if m is None:
+        return "?"
+    m = int(round(m))
+    h, mm = divmod(m, 60)
+    return f"{h} h {mm} min" if h else f"{mm} min"
+
+
+def trip_title(trip: dict) -> str:
+    icon = KIND_ICON.get(trip["kind"], "")
+    a = trip.get("dep_city") or trip.get("dep_name") or trip.get("dep_code")
+    b = trip.get("arr_city") or trip.get("arr_name") or trip.get("arr_code")
+    code = f"{trip['code']} " if trip.get("code") else ""
+    return f"{icon} {code}{a} → {b}".strip()
+
+
+def click_url(trip_id: int) -> str | None:
+    return f"{config.CLICK_URL}/#/trip/{trip_id}" if config.CLICK_URL else None
+
+
+def _unpacked(trip: dict) -> list[str]:
+    return [c.get("text") for c in trip.get("checklist") or [] if c.get("text") and not c.get("done")]
+
+
+def plan_auto(trip: dict, settings: dict) -> list[dict]:
+    """The automatic reminders for a trip (times in UTC)."""
+    dep = parse_dt(trip["sched_dep"])
+    zone = trip.get("dep_tz") or config.HOME_TZ
+    out: list[dict] = []
+    train_home = trip["kind"] != "flight" and routing.homeward(trip)
+    if settings.get("night_before_enabled", True) and not train_home:
+        local_dep = dep.astimezone(tz(zone))
+        h, m = parse_hhmm(settings.get("night_before_time") or "21:00")
+        night = datetime.combine(local_dep.date() - timedelta(days=1), time(h, m), tzinfo=tz(zone))
+        if local_dep.hour >= 15:  # afternoon/evening departures: remind the same morning instead
+            night = datetime.combine(local_dep.date(), time(8, 30), tzinfo=tz(zone))
+        out.append({"kind": "night_before", "due": night.astimezone(dep.tzinfo), "offset_min": None})
+    if trip["kind"] == "flight" and settings.get("checkin_enabled", True):
+        hours = float(settings.get("checkin_hours") or 24)
+        out.append({"kind": "checkin", "due": dep - timedelta(hours=hours), "offset_min": -int(hours * 60)})
+    if settings.get("leave_enabled", True) and not train_home:
+        leave = (trip.get("options") or {}).get("leave") or {}
+        leave_at = parse_dt(leave.get("at"))
+        if not leave_at:
+            buffer = settings["airport_buffer_min"] if trip["kind"] == "flight" else settings["station_buffer_min"]
+            guess = 60 if trip["kind"] == "flight" else 30
+            leave_at = dep - timedelta(minutes=buffer + guess)
+        out.append({"kind": "leave", "due": leave_at - timedelta(minutes=10),
+                    "offset_min": int((leave_at - dep).total_seconds() // 60) - 10})
+    if trip["kind"] != "flight":
+        out.append({"kind": "departing_soon", "due": dep - timedelta(minutes=20), "offset_min": -20})
+    return out
+
+
+def sync_auto(trip: dict) -> None:
+    """Replace the trip's pending automatic reminders, keeping kinds you switched off switched off."""
+    settings = db.get_settings()
+    existing = db.rows("SELECT * FROM reminders WHERE trip_id=? AND auto=1", (trip["id"],))
+    disabled = {r["kind"] for r in existing if not r["enabled"]}
+    sent = {r["kind"] for r in existing if r["status"] == "sent"}
+    db.execute("DELETE FROM reminders WHERE trip_id=? AND auto=1 AND status!='sent'", (trip["id"],))
+    now = now_utc()
+    for r in plan_auto(trip, settings):
+        if r["kind"] in sent or r["due"] <= now:
+            continue
+        db.execute(
+            "INSERT INTO reminders(trip_id, kind, title, body, due, offset_min, auto, enabled) VALUES(?,?,?,?,?,?,1,?)",
+            (trip["id"], r["kind"], r["kind"].replace("_", " ").title(), "", iso(r["due"]), r["offset_min"],
+             0 if r["kind"] in disabled else 1))
+
+
+def add_custom(trip_id: int, text: str, due_utc: datetime) -> int:
+    return db.execute("INSERT INTO reminders(trip_id, kind, title, body, due, auto, enabled) VALUES(?,?,?,?,?,0,1)",
+                      (trip_id, "custom", text.strip()[:200], "", iso(due_utc)))
+
+
+def render(rem: dict, trip: dict, stats_line: str = "", live: dict | None = None) -> dict:
+    """Build the ntfy message at send time, so it reflects the current checklist and live data."""
+    zone_dep = trip.get("dep_tz") or config.HOME_TZ
+    dep_t = fmt_local(trip["sched_dep"], zone_dep)
+    where = trip.get("dep_name") or trip.get("dep_code") or ""
+    pack = _unpacked(trip)
+    pack_line = ("Pack: " + " · ".join(pack)) if pack else ""
+    title_trip = trip_title(trip)
+    kind = rem["kind"]
+    tags = ["airplane"] if trip["kind"] == "flight" else ["train"]
+    priority = 3
+    lines: list[str] = []
+    if kind == "night_before":
+        when = "Tomorrow" if parse_dt(rem["due"]).astimezone(tz(zone_dep)).date() < \
+            parse_dt(trip["sched_dep"]).astimezone(tz(zone_dep)).date() else "Today"
+        title = f"{when} {dep_t}: {title_trip}"
+        if "passport" in " ".join(pack).lower():
+            lines.append("🛂 Don't forget your passport.")
+        lines += [pack_line, stats_line]
+        if trip.get("booking_ref"):
+            lines.append(f"Booking ref {trip['booking_ref']}")
+        tags.append("luggage")
+    elif kind == "checkin":
+        title = f"Check-in for {trip.get('code') or 'your flight'} should be open"
+        lines.append(f"Departs {fmt_local(trip['sched_dep'], zone_dep, True)} from {where}.")
+        lines.append("Most airlines open online check-in 24 h before departure.")
+        if trip.get("booking_ref"):
+            lines.append(f"Booking ref {trip['booking_ref']}")
+        tags.append("ticket")
+    elif kind == "leave":
+        leave = (trip.get("options") or {}).get("leave") or {}
+        at = fmt_local(leave.get("at"), config.HOME_TZ) if leave.get("at") else None
+        title = f"Leave {'by ' + at if at else 'soon'} for {where}"
+        if leave.get("summary"):
+            lines.append(f"{leave['summary']} ({fmt_minutes(leave.get('minutes'))})")
+        if live and live.get("dep_delay_now"):
+            lines.append(f"Currently expected {fmt_delay_short(live['dep_delay_now'])}, don't rely on it.")
+        if pack:
+            lines.append("Got everything? " + " · ".join(pack))
+        priority = 4
+        tags.append("runner")
+    elif kind == "departing_soon":
+        plat = (live or {}).get("platform")
+        title = f"{dep_t} from {where} in 20 min" + (f" · platform {plat}" if plat else "")
+        if live and live.get("status"):
+            lines.append(live["status"])
+        priority = 4
+    else:
+        title = rem["title"]
+        lines.append(title_trip + f" · {fmt_local(trip['sched_dep'], zone_dep, True)}")
+        tags = ["bell"]
+        priority = 4
+    return {"title": title, "message": "\n".join(l for l in lines if l), "tags": tags, "priority": priority,
+            "click": click_url(trip["id"])}
+
+
+def fmt_delay_short(m) -> str:
+    m = int(round(m or 0))
+    return f"{m} min late" if m > 0 else ("on time" if m == 0 else f"{-m} min early")
+
+
+async def compute_leave(trip: dict) -> dict | None:
+    """Route from your nearest saved place to the departure point and store the leave-by time on the trip."""
+    settings = db.get_settings()
+    buffer = settings["airport_buffer_min"] if trip["kind"] == "flight" else settings["station_buffer_min"]
+    try:
+        g = await routing.getting_there(trip, buffer)
+    except ProviderError as exc:
+        log.info("leave-time routing failed: %s", exc.message)
+        return None
+    if not g or not g.get("best"):
+        return None
+    best = g["best"]
+    legs = [l for l in best.get("legs") or [] if l.get("mode") != "walk"]
+    summary = " + ".join(dict.fromkeys((l.get("line") or l.get("mode") or "").strip() for l in legs if l)) or "Walk"
+    leave = {"at": best.get("start"), "minutes": best.get("minutes"), "summary": summary, "from": g["from"],
+             "provider": g.get("provider"), "buffer_min": buffer, "estimated": bool(best.get("estimated")),
+             "computed_at": iso(now_utc()), "for_date": trip.get("local_date")}
+    trip["options"] = db.merge_options(trip["id"], {"leave": leave})
+    return leave
+
+
+def next_due_date(d: date) -> str:
+    return d.isoformat()

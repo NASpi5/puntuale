@@ -1,0 +1,159 @@
+"""Background loop: sends due reminders, polls live status on travel day, records Italian train runs,
+and refreshes history once a day. Everything is persisted, so restarts don't lose reminders."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import timedelta
+
+from . import config, db, live, reminders, stats
+from .providers import flightaware, ntfy, viaggiatreno
+from .providers.http import ProviderError
+from .util import iso, now_utc, parse_dt, tz
+
+log = logging.getLogger("puntuale.scheduler")
+_attempts: dict[int, int] = {}
+_last_live: dict[int, float] = {}
+STALE_AFTER = timedelta(hours=3)
+
+
+async def run_forever():
+    await asyncio.sleep(3)
+    while True:
+        try:
+            await tick()
+        except Exception:  # noqa: BLE001 - keep the loop alive whatever happens
+            log.exception("scheduler tick failed")
+        await asyncio.sleep(30)
+
+
+async def tick(now=None):
+    now = now or now_utc()
+    await send_due_reminders(now)
+    await poll_live(now)
+    await maintenance(now)
+
+
+async def send_due_reminders(now=None) -> int:
+    now = now or now_utc()
+    due = db.rows("SELECT * FROM reminders WHERE status='pending' AND enabled=1 AND due<=? ORDER BY due", (iso(now),))
+    sent = 0
+    for rem in due:
+        if parse_dt(rem["due"]) < now - STALE_AFTER:
+            db.execute("UPDATE reminders SET status='skipped' WHERE id=?", (rem["id"],))
+            continue
+        trip = db.get_trip(rem["trip_id"])
+        if not trip:
+            continue
+        try:
+            st = await stats.trip_stats(trip) if rem["kind"] == "night_before" else {}
+        except Exception:  # noqa: BLE001 - stats are a nice-to-have in the message
+            st = {}
+        msg = reminders.render(rem, trip, stats.one_liner(st) if st else "", live.get_cached(trip["id"]))
+        try:
+            await ntfy.send(msg["title"], msg["message"], msg["tags"], msg["priority"], msg["click"])
+        except ProviderError as exc:
+            n = _attempts.get(rem["id"], 0) + 1
+            _attempts[rem["id"]] = n
+            log.warning("ntfy failed for reminder %s (attempt %s): %s", rem["id"], n, exc.message)
+            if n >= 5:
+                db.execute("UPDATE reminders SET status='failed' WHERE id=?", (rem["id"],))
+            continue
+        db.execute("UPDATE reminders SET status='sent', sent=? WHERE id=?", (iso(now_utc()), rem["id"]))
+        sent += 1
+    return sent
+
+
+def upcoming_trips(now, days_back=1, days_ahead=60) -> list[dict]:
+    lo, hi = iso(now - timedelta(days=days_back)), iso(now + timedelta(days=days_ahead))
+    return [db.get_trip(r["id"]) for r in db.rows("SELECT id FROM trips WHERE sched_dep BETWEEN ? AND ?", (lo, hi))]
+
+
+async def poll_live(now=None, force_trip: int | None = None) -> None:
+    now = now or now_utc()
+    settings = db.get_settings()
+    for trip in upcoming_trips(now, days_back=1, days_ahead=1):
+        inside, cadence = live.window(trip, now)
+        if force_trip is None and not inside:
+            continue
+        if force_trip is not None and trip["id"] != force_trip:
+            continue
+        last = _last_live.get(trip["id"], 0)
+        if force_trip is None and now.timestamp() - last < cadence:
+            continue
+        _last_live[trip["id"]] = now.timestamp()
+        try:
+            status = await live.poll(trip)
+        except ProviderError as exc:
+            live.store(trip["id"], {"found": False, "status": "Live data unavailable", "error": exc.message})
+            continue
+        state = live.alert_state(trip["id"])
+        alerts, new_state = live.diff_alerts(trip, status, state, settings)
+        live.store(trip["id"], status, new_state)
+        if not settings.get("live_alerts", True) or (trip.get("options") or {}).get("live_alerts") is False:
+            continue
+        for a in alerts:
+            try:
+                await ntfy.send(a["title"], a["message"], a["tags"], a["priority"], reminders.click_url(trip["id"]))
+            except ProviderError as exc:
+                log.warning("live alert not sent: %s", exc.message)
+
+
+async def maintenance(now=None) -> None:
+    """Hourly housekeeping; daily jobs run at most once per day (tracked in the cache table)."""
+    now = now or now_utc()
+    hour_key = f"maint-{now.strftime('%Y%m%d%H')}"
+    if db.cache_get(hour_key) is not None:
+        return
+    db.cache_put(hour_key, True)
+    local = now.astimezone(tz(config.HOME_TZ))
+    rome = now.astimezone(tz("Europe/Rome"))
+    trips = upcoming_trips(now, days_back=2, days_ahead=45)
+    # 1) Leave-by times for trips in the next 36 h, recomputed once with that day's timetable.
+    for trip in trips:
+        dep = parse_dt(trip["sched_dep"])
+        leave = (trip.get("options") or {}).get("leave") or {}
+        if now < dep <= now + timedelta(hours=36) and leave.get("recomputed") != trip["local_date"]:
+            got = await reminders.compute_leave(trip)
+            db.merge_options(trip["id"], {"leave": {**(got or leave), "recomputed": trip["local_date"]}})
+            reminders.sync_auto(db.get_trip(trip["id"]))
+    # 2) Italian trains: record today's run late in the evening, and yesterday's early in the morning.
+    if rome.hour in (23, 4):
+        day = rome.date() if rome.hour == 23 else rome.date() - timedelta(days=1)
+        await record_italian_runs(trips, day.isoformat())
+    # 3) Daily history refresh for upcoming flights (every 2nd day, to stay inside the free FlightAware budget).
+    if local.hour == 3 and flightaware.configured():
+        for trip in trips:
+            if trip["kind"] == "flight" and parse_dt(trip["sched_dep"]) > now and local.toordinal() % 2 == 0:
+                try:
+                    await stats.trip_stats(trip, refresh=False)
+                except Exception:  # noqa: BLE001
+                    log.exception("history refresh failed for trip %s", trip["id"])
+    # 4) Tidy up old cache rows.
+    if local.hour == 4:
+        cutoff = iso(now - timedelta(days=90))
+        db.execute("DELETE FROM cache WHERE fetched_at<? AND key NOT LIKE 'centre-%'", (cutoff,))
+
+
+async def record_italian_runs(trips: list[dict], day: str) -> int:
+    done = 0
+    seen = set()
+    for trip in trips:
+        if trip["kind"] != "it_rail" or not trip.get("vt_origin_code"):
+            continue
+        k = (trip["code"], trip.get("dep_name"), trip.get("arr_name"))
+        if k in seen:
+            continue
+        seen.add(k)
+        try:
+            data = await viaggiatreno.andamento(trip["vt_origin_code"], trip["code"], day)
+        except ProviderError as exc:
+            log.info("ViaggiaTreno %s %s: %s", trip["code"], day, exc.message)
+            continue
+        if not data:
+            continue
+        run = viaggiatreno.parse_run(data, day, trip.get("dep_code"), trip.get("dep_name"),
+                                     trip.get("arr_code"), trip.get("arr_name"))
+        if viaggiatreno.record(run, f"IT{trip['code']}"):
+            done += 1
+    return done
