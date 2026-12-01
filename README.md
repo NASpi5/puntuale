@@ -44,11 +44,11 @@ cd ~/docker/puntuale
 mkdir -p data
 cp .env.example .env && nano .env        # keys, ntfy token, PUBLIC_URL
 
-# 2. Build and start (listens on 127.0.0.1:8330 only)
+# 2. Build and start (listens on 127.0.0.1 only, on PORT from .env, default 8330)
 docker compose up -d --build
 docker logs -f puntuale
 
-# 3. HTTPS on your tailnet (needed to install it on the phone). Pick a free port:
+# 3. HTTPS on your tailnet (needed for the phone). Pick a free port, and use your PORT:
 tailscale serve status
 sudo tailscale serve --bg --https=10017 http://127.0.0.1:8330
 ```
@@ -61,8 +61,8 @@ and tap *Send a test*.
 access by default, give the token's user write access and your phone's user read access, e.g.
 `docker exec ntfy ntfy access <user> travel rw`.
 
-**Updating**: replace the files, then `docker compose up -d --build`. Your data stays in `./data`
-(back it up with the rest of the folder).
+**Updating**: `git pull && docker compose up -d --build` (or replace the files). Your data stays in
+`./data` and your settings in `.env`; back them up with the rest of the folder.
 
 ## Android app (optional)
 
