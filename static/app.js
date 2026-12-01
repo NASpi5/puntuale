@@ -731,7 +731,7 @@ async function viewSettings() {
 
     <div class="card"><h2>${ic("refresh")} Data sources</h2>
       ${prov("flightaware", "FlightAware AeroAPI", `$${P.flightaware.spend.toFixed(2)} of $${P.flightaware.budget.toFixed(2)} budget this month`)}
-      ${prov("aerodatabox", "AeroDataBox", `${P.aerodatabox.calls} of ${P.aerodatabox.cap || "∞"} calls this month (${P.aerodatabox.via})`)}
+      ${prov("aerodatabox", "AeroDataBox", `${P.aerodatabox.units} of ${P.aerodatabox.cap || "∞"} units this month (${P.aerodatabox.via})`)}
       ${prov("hsp", "National Rail history (HSP)", `${P.hsp.calls} calls this month`)}
       ${prov("ldb", "National Rail live boards", `${P.ldb.calls} calls this month`)}
       ${prov("viaggiatreno", "Trenitalia ViaggiaTreno", `${P.viaggiatreno.calls} calls this month`)}

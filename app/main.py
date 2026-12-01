@@ -79,8 +79,8 @@ def get_config():
         "providers": {
             "flightaware": {"configured": flightaware.configured(), "spend": flightaware.spend_this_month(),
                             "budget": config.FLIGHTAWARE_BUDGET_USD},
-            "aerodatabox": {"configured": aerodatabox.configured(), "calls": aerodatabox.calls_this_month(),
-                            "cap": config.AERODATABOX_MAX_CALLS, "via": config.AERODATABOX_VIA},
+            "aerodatabox": {"configured": aerodatabox.configured(), "units": aerodatabox.units_this_month(),
+                            "cap": config.AERODATABOX_MAX_UNITS, "via": config.AERODATABOX_VIA},
             "hsp": {"configured": hsp.configured(), "calls": db.get_usage("hsp")["calls"]},
             "ldb": {"configured": ldb.configured(), "calls": db.get_usage("ldb")["calls"]},
             "viaggiatreno": {"configured": viaggiatreno.configured(), "calls": db.get_usage("viaggiatreno")["calls"]},
@@ -513,7 +513,8 @@ async def debug(provider: str, req: Request):
         if q.get("delays"):
             return await aerodatabox.delay_stats(q["number"]) or {}
         base, headers = aerodatabox._endpoint()
-        resp = await request_raw("aerodatabox", f"{base}/flights/number/{q['number']}/{q['date']}", headers)
+        resp = await request_raw("aerodatabox", f"{base}/flights/number/{q['number']}/{q['date']}", headers,
+                                 aerodatabox.STATUS_UNITS)
         return resp
     if provider == "hsp":
         m = await hsp.service_metrics(q["from"], q["to"], q["from_time"], q["to_time"], q["from_date"], q["to_date"],
@@ -536,9 +537,9 @@ async def debug(provider: str, req: Request):
     raise HTTPException(404, "unknown provider")
 
 
-async def request_raw(provider: str, url: str, headers: dict):
+async def request_raw(provider: str, url: str, headers: dict, units: int = 1):
     resp = await request(provider, "GET", url, headers=headers)
-    db.add_usage(provider, 1, 0)
+    db.add_usage(provider, units, 0)
     return resp.json() if resp.content.strip() else {}
 
 

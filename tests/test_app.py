@@ -69,6 +69,8 @@ def test_flight_lookup_create_stats(client, mock):
     n = len(mock.calls)
     client.get(f"/api/trips/{trip['id']}/stats")
     assert len([c for c in mock.calls[n:] if c.url.host == "aeroapi.flightaware.com"]) == 0
+    # AeroDataBox is metered in units: lookup (2) + delay stats (6); the cached second view costs nothing
+    assert db.get_usage("aerodatabox")["calls"] == 8
     # the list shows the verdict now
     lst = client.get("/api/trips").json()["trips"]
     assert lst[0]["verdict"]["label"] == st["verdict"]["label"]
@@ -83,6 +85,17 @@ def test_flight_budget_guard(client, mock, monkeypatch):
     st = client.get(f"/api/trips/{r.json()['id']}/stats").json()
     assert any("budget" in e for e in st["errors"])
     assert not [c for c in mock.calls if c.url.host == "aeroapi.flightaware.com"]
+
+
+def test_aerodatabox_unit_cap(client, mock, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "AERODATABOX_MAX_UNITS", 7)
+    day = future_day()
+    c = client.post("/api/lookup/flight", json={"number": "FR8346", "date": day}).json()["candidates"][0]
+    trip = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "FR8346", "candidate": c}).json()
+    st = client.get(f"/api/trips/{trip['id']}/stats").json()
+    assert any("cap of 7 units" in e for e in st["errors"])
+    assert db.get_usage("aerodatabox")["calls"] == 2
 
 
 def test_live_flight_alerts(client, mock):

@@ -1,7 +1,9 @@
 """AeroDataBox via RapidAPI or API.Market. Docs: https://doc.aerodatabox.com/
 
-- GET /flights/number/{number}/{dateLocal}  flight status / schedule (TIER 2)
-- GET /flights/{number}/delays              delay statistics by flight number (TIER 3)
+- GET /flights/number/{number}/{dateLocal}  flight status / schedule (TIER 2, 2 units)
+- GET /flights/{number}/delays              delay statistics by flight number (TIER 3, 6 units)
+
+Both marketplaces meter API units, not requests, so usage is counted in units.
 """
 from __future__ import annotations
 
@@ -10,6 +12,8 @@ from ..util import iso, parse_dt, parse_timespan
 from .http import BudgetExceeded, NotConfigured, request
 
 PROVIDER = "aerodatabox"
+STATUS_UNITS = 2  # TIER 2
+DELAYS_UNITS = 6  # TIER 3
 
 
 def configured() -> bool:
@@ -23,18 +27,20 @@ def _endpoint() -> tuple[str, dict]:
     return "https://aerodatabox.p.rapidapi.com", {"X-RapidAPI-Key": key, "X-RapidAPI-Host": "aerodatabox.p.rapidapi.com"}
 
 
-def calls_this_month() -> int:
+def units_this_month() -> int:
+    # For this provider the usage table's "calls" column holds API units.
     return int(db.get_usage(PROVIDER)["calls"])
 
 
-async def _get(path: str, params: dict | None = None):
+async def _get(path: str, params: dict | None = None, units: int = STATUS_UNITS):
     if not configured():
         raise NotConfigured(PROVIDER, "AERODATABOX_API_KEY not set")
-    if config.AERODATABOX_MAX_CALLS and calls_this_month() >= config.AERODATABOX_MAX_CALLS:
-        raise BudgetExceeded(PROVIDER, f"monthly cap of {config.AERODATABOX_MAX_CALLS} calls reached")
+    cap = config.AERODATABOX_MAX_UNITS
+    if cap and units_this_month() + units > cap:
+        raise BudgetExceeded(PROVIDER, f"monthly cap of {cap} units reached")
     base, headers = _endpoint()
     resp = await request(PROVIDER, "GET", base + path, params=params, headers=headers, retries=1)
-    db.add_usage(PROVIDER, 1, 0)
+    db.add_usage(PROVIDER, units, 0)
     if resp.status_code == 204 or not resp.content.strip():
         return None
     return resp.json()
@@ -49,7 +55,7 @@ async def flight_status(number: str, date_local: str) -> list[dict]:
 
 
 async def delay_stats(number: str) -> dict | None:
-    return await _get(f"/flights/{number}/delays")
+    return await _get(f"/flights/{number}/delays", units=DELAYS_UNITS)
 
 
 def _time(node: dict, key: str):

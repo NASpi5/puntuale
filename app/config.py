@@ -44,16 +44,17 @@ FLIGHTAWARE_API_KEY = env("FLIGHTAWARE_API_KEY")
 FLIGHTAWARE_URL = env("FLIGHTAWARE_URL", "https://aeroapi.flightaware.com/aeroapi").rstrip("/")
 FLIGHTAWARE_BUDGET_USD = env_float("FLIGHTAWARE_BUDGET_USD", 4.50)
 
-# AeroDataBox (via RapidAPI or API.Market)
+# AeroDataBox (via RapidAPI or API.Market). The free Basic plan meters 400 API units a month:
+# a flight lookup costs 2, delay stats 6. The app stops at AERODATABOX_MAX_UNITS_PER_MONTH.
 AERODATABOX_API_KEY = env("AERODATABOX_API_KEY")
 AERODATABOX_VIA = (env("AERODATABOX_VIA", "rapidapi") or "rapidapi").lower()
-AERODATABOX_MAX_CALLS = env_int("AERODATABOX_MAX_CALLS_PER_MONTH", 200)
+AERODATABOX_MAX_UNITS = env_int("AERODATABOX_MAX_UNITS_PER_MONTH", 380)
 
 # Rail Data Marketplace (raildata.org.uk): Historic Service Performance + Live Departure Board
 HSP_API_KEY = env("HSP_API_KEY")
 HSP_URL = env("HSP_URL", "https://api1.raildata.org.uk/1010-historical-service-performance-_hsp_v1/api/v1").rstrip("/")
 LDB_API_KEY = env("LDB_API_KEY")
-LDB_URL = env("LDB_URL", "https://api1.raildata.org.uk/1010-live-departure-board-dep/LDBWS/api/20220120").rstrip("/")
+LDB_URL = env("LDB_URL", "https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120").rstrip("/")
 
 # Trenitalia ViaggiaTreno (unofficial, no key)
 VIAGGIATRENO_URL = env("VIAGGIATRENO_URL", "https://www.viaggiatreno.it/infomobilita/resteasy/viaggiatreno").rstrip("/")

@@ -19,7 +19,7 @@ A private trip companion that runs on your own server and installs on your phone
 | What | Source | Cost | Key |
 |---|---|---|---|
 | Flight history (last ~10 days of real times) + live status | [FlightAware AeroAPI](https://www.flightaware.com/aeroapi/portal) Personal tier | First $5/month free; app caps itself at `FLIGHTAWARE_BUDGET_USD` | `FLIGHTAWARE_API_KEY` |
-| Flight long-run delay stats (median, percentiles), flight lookup by number + date | [AeroDataBox](https://aerodatabox.com/) via RapidAPI or API.Market | Free tier (small) | `AERODATABOX_API_KEY` |
+| Flight long-run delay stats (median, percentiles), flight lookup by number + date | [AeroDataBox](https://aerodatabox.com/) via RapidAPI or API.Market | Free Basic plan: 400 units/month; app caps itself at `AERODATABOX_MAX_UNITS_PER_MONTH` | `AERODATABOX_API_KEY` |
 | UK rail history (up to a year per service) | National Rail HSP on the [Rail Data Marketplace](https://raildata.org.uk/) | Free | `HSP_API_KEY` |
 | UK rail live departures and platforms | Darwin Live Departure Board on the Rail Data Marketplace | Free | `LDB_API_KEY` |
 | Italian trains (live) | Trenitalia ViaggiaTreno (unofficial) | Free, no key | – |
@@ -28,6 +28,18 @@ A private trip companion that runs on your own server and installs on your phone
 | UK postcode lookup | postcodes.io | Free, no key | – |
 
 Every source is optional: the app shows what it has and says what's missing.
+
+Getting the keys:
+- **FlightAware**: on the [AeroAPI page](https://www.flightaware.com/commercial/aeroapi/) pick *Personal*,
+  *Get started*. It needs a card on file. Keys are under *My AeroAPI > API Keys*.
+- **AeroDataBox**: on [RapidAPI](https://rapidapi.com/aedbx-aedbx/api/aerodatabox/pricing) pick *Basic*,
+  *Start Free Plan*, then copy the `X-RapidAPI-Key` value from any endpoint's code example.
+  With an API.Market key instead, set `AERODATABOX_VIA=apimarket`.
+- **National Rail**: [register](https://raildata.org.uk/registerPartner) as "Individual not affiliated with
+  a company", then subscribe (free) to *Live Departure Board* and *Historical Service Performance (HSP)*.
+  Each subscription's *Specification* tab shows its own consumer key and endpoint. Set `HSP_URL` / `LDB_URL`
+  only if your endpoint differs from the defaults in `.env.example`.
+- **TfL** (optional): [api-portal.tfl.gov.uk](https://api-portal.tfl.gov.uk/).
 
 Notes on the data:
 - Trenitalia publishes no delay history, so Puntuale records every run of the Italian trains you track,
