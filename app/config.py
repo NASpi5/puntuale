@@ -1,5 +1,6 @@
 """Runtime configuration, read once from environment variables (see .env.example)."""
 import os
+import re
 
 APP_NAME = "Puntuale"
 VERSION = "1.0.0"
@@ -51,10 +52,19 @@ AERODATABOX_VIA = (env("AERODATABOX_VIA", "rapidapi") or "rapidapi").lower()
 AERODATABOX_MAX_UNITS = env_int("AERODATABOX_MAX_UNITS_PER_MONTH", 380)
 
 # Rail Data Marketplace (raildata.org.uk): Historic Service Performance + Live Departure Board
+
+
+def rdm_base(url: str) -> str:
+    """Product root from either the root or a full operation URL copied off a Specification tab."""
+    url = url.strip().rstrip("/")
+    url = re.sub(r"/(serviceMetrics|serviceDetails)$", "", url)
+    return re.sub(r"/Get[A-Za-z]+(/[^/]*)?$", "", url)
+
+
 HSP_API_KEY = env("HSP_API_KEY")
-HSP_URL = env("HSP_URL", "https://api1.raildata.org.uk/1010-historical-service-performance-_hsp_v1/api/v1").rstrip("/")
+HSP_URL = rdm_base(env("HSP_URL", "https://api1.raildata.org.uk/1010-historical-service-performance-_hsp_1_1"))
 LDB_API_KEY = env("LDB_API_KEY")
-LDB_URL = env("LDB_URL", "https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120").rstrip("/")
+LDB_URL = rdm_base(env("LDB_URL", "https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120"))
 
 # Trenitalia ViaggiaTreno (unofficial, no key)
 VIAGGIATRENO_URL = env("VIAGGIATRENO_URL", "https://www.viaggiatreno.it/infomobilita/resteasy/viaggiatreno").rstrip("/")

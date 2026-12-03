@@ -32,6 +32,15 @@ def test_parsing_helpers():
     assert refdata.search_stations("liverpool st")[0]["crs"] == "LST"
 
 
+def test_rdm_urls_accept_operation_urls():
+    from app.config import rdm_base
+    hsp = "https://api1.raildata.org.uk/1010-historical-service-performance-_hsp_1_1"
+    ldb = "https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120"
+    assert rdm_base(hsp + "/serviceDetails") == rdm_base(hsp + "/serviceMetrics/") == rdm_base(hsp) == hsp
+    assert rdm_base(ldb + "/GetDepartureBoard/{crs}") == rdm_base(ldb + "/GetDepBoardWithDetails/LST") == ldb
+    assert rdm_base(ldb + "/") == ldb
+
+
 # ------------------------------------------------------------------ flights
 
 def test_flight_lookup_create_stats(client, mock):

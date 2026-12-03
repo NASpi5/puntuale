@@ -38,7 +38,8 @@ Getting the keys:
 - **National Rail**: [register](https://raildata.org.uk/registerPartner) as "Individual not affiliated with
   a company", then subscribe (free) to *Live Departure Board* and *Historical Service Performance (HSP)*.
   Each subscription's *Specification* tab shows its own consumer key and endpoint. Set `HSP_URL` / `LDB_URL`
-  only if your endpoint differs from the defaults in `.env.example`.
+  only if your endpoint differs from the defaults in `.env.example` (the product root or any operation URL
+  from that tab both work).
 - **TfL** (optional): [api-portal.tfl.gov.uk](https://api-portal.tfl.gov.uk/).
 
 Notes on the data:
