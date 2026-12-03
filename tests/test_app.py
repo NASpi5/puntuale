@@ -437,3 +437,43 @@ def test_flight_stats_without_flight_number_skip_lookups(client, mock):
             "sched_dep": "2026-12-17T13:50:00+00:00", "sched_arr": "2026-12-17T19:40:00+00:00"}
     out = asyncio.run(stats.trip_stats(trip))
     assert out["errors"] == [] and "K7XQ2D" in out["notes"][0]
+
+
+BA_EMAIL = """Your booking is confirmed
+Booking reference: K7XQ2D
+Outbound  Thursday 17 December 2026
+BA2558  London City (LCY) 13:50  ->  Bari (BRI) 17:40
+Return  Sunday 3 January 2027
+BA2559  Bari (BRI) 18:30 -> London City (LCY) 20:25
+Total £212.40. Postcode SW1A 1AA."""
+
+
+def test_parse_booking_email():
+    from datetime import date
+    from app.booking import parse_booking_text
+    r = parse_booking_text(BA_EMAIL, today=date(2026, 12, 3))
+    assert r["booking_ref"] == "K7XQ2D"
+    assert [(f["number"], f["date"], f["dep"], f["arr"], f["dep_time"]) for f in r["flights"]] == [
+        ("BA2558", "2026-12-17", "LCY", "BRI", "13:50"), ("BA2559", "2027-01-03", "BRI", "LCY", "18:30")]
+    it = parse_booking_text("Codice di prenotazione: K7QX2P\nVolo FR 8346 - gio, 17 dic 2026\n"
+                            "Partenza 06:25 Londra Stansted (STN) - Arrivo 10:05 Bari (BRI)", today=date(2026, 12, 3))
+    assert it["booking_ref"] == "K7QX2P" and it["flights"][0]["number"] == "FR8346"
+    assert it["flights"][0]["date"] == "2026-12-17"
+    assert parse_booking_text("Hello, see you soon", today=date(2026, 12, 3))["flights"] == []
+
+
+def test_boarding_pass_barcode_image(client):
+    import io
+    import numpy as np
+    import zxingcpp
+    from PIL import Image
+    bcbp = ("M2SMITH/JOHN          EK7XQ2D LCYBRIBA 2558 351Y012A0042 100"
+            "K7XQ2D BRILCYBA 2559 003Y014C0011 100")
+    img = zxingcpp.write_barcode_to_image(zxingcpp.create_barcode(bcbp, zxingcpp.BarcodeFormat.PDF417), scale=4)
+    buf = io.BytesIO()
+    Image.fromarray(np.array(img)).save(buf, "PNG")
+    r = client.post("/api/parse/boarding-pass", content=buf.getvalue(), headers={"Content-Type": "image/png"}).json()
+    assert [(f["number"], f["seat"], f["booking_ref"], f["dep"]) for f in r["flights"]] == [
+        ("BA2558", "12A", "K7XQ2D", "LCY"), ("BA2559", "14C", "K7XQ2D", "BRI")]
+    bad = client.post("/api/parse/boarding-pass", content=b"not an image", headers={"Content-Type": "image/png"}).json()
+    assert bad["flights"] == [] and bad["error"]

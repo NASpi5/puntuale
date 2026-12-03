@@ -362,6 +362,9 @@ textarea.in { min-height: 90px; resize: vertical; }
 .suggest .code { font: 700 18px var(--display); color: var(--blue); min-width: 40px; }
 .cand { display: flex; gap: 12px; align-items: center; border: 2px solid transparent; }
 .cand.on { border-color: var(--blue); }
+.actions.import { justify-content: stretch; margin: 0 0 14px; }
+.actions.import .btn { flex: 1 1 0; }
+.cand.done { opacity: .6; }
 .switch { position: relative; width: 52px; height: 32px; flex: none; }
 .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
 .switch span { position: absolute; inset: 0; background: var(--surface-3); border: 2px solid var(--line); border-radius: 999px; transition: .15s; cursor: pointer; }

@@ -10,12 +10,14 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.ContentValues;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.ViewGroup;
@@ -26,6 +28,7 @@ import android.webkit.DownloadListener;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -45,11 +48,14 @@ public class MainActivity extends Activity {
     private static final String PREFS = "puntuale";
     private static final String KEY_URL = "server_url";
     private static final int REQ_LOCATION = 7;
+    private static final int REQ_FILE = 8;
 
     private WebView web;
     private String lastUrl;
     private String geoOrigin;
     private GeolocationPermissions.Callback geoCallback;
+    private ValueCallback<Uri[]> fileCallback;
+    private Uri cameraUri;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -295,6 +301,80 @@ public class MainActivity extends Activity {
         geoOrigin = null;
     }
 
+    /** "Scan boarding pass": take a photo, or pick a screenshot or PDF. The file goes to your server only. */
+    private boolean chooseFile(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
+        if (fileCallback != null) {
+            fileCallback.onReceiveValue(null);
+        }
+        fileCallback = callback;
+        Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.setType("*/*");
+        String[] accept = params.getAcceptTypes();
+        if (accept != null && accept.length > 0 && !TextUtils.isEmpty(accept[0])) {
+            pick.putExtra(Intent.EXTRA_MIME_TYPES, TextUtils.join(",", accept).split("\\s*,\\s*"));
+        }
+        Intent chooser = Intent.createChooser(pick, getString(R.string.choose_pass));
+        cameraUri = null;
+        try {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, "boarding-pass-" + System.currentTimeMillis() + ".jpg");
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Puntuale");
+            cameraUri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            if (cameraUri != null) {
+                Intent shoot = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                shoot.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
+                shoot.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{shoot});
+            }
+        } catch (RuntimeException e) {
+            cameraUri = null;  // no camera storage: picking a file still works
+        }
+        try {
+            startActivityForResult(chooser, REQ_FILE);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            dropCameraUri();
+            fileCallback = null;
+            return false;
+        }
+    }
+
+    private void dropCameraUri() {
+        if (cameraUri != null) {
+            try {
+                getContentResolver().delete(cameraUri, null, null);
+            } catch (RuntimeException ignored) {
+                // nothing to tidy up
+            }
+            cameraUri = null;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_FILE || fileCallback == null) {
+            return;
+        }
+        Uri[] result = null;
+        if (resultCode == RESULT_OK) {
+            Uri picked = data != null ? data.getData() : null;
+            if (picked != null) {
+                result = new Uri[]{picked};
+                dropCameraUri();
+            } else if (cameraUri != null) {
+                result = new Uri[]{cameraUri};  // the photo just taken
+                cameraUri = null;
+            }
+        } else {
+            dropCameraUri();
+        }
+        fileCallback.onReceiveValue(result);
+        fileCallback = null;
+    }
+
     @Override
     public void onBackPressed() {
         if (web.canGoBack()) {
@@ -356,6 +436,11 @@ public class MainActivity extends Activity {
     }
 
     private final class Chrome extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            return chooseFile(callback, params);
+        }
+
         @Override
         public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
             if (!isOurs(Uri.parse(origin))) {

@@ -344,9 +344,80 @@ function viewAdd() {
   ({ flight: formFlight, uk_rail: formUk, it_rail: formIt })[k]();
 }
 
+/* Read flights from a pasted booking email or a boarding pass; the Pi does the reading. */
+function importHtml() {
+  return `<div class="actions import">
+      <button class="btn tonal" id="i-paste" type="button">Paste booking email</button>
+      <button class="btn tonal" id="i-scan" type="button">Scan boarding pass</button>
+      <input type="file" id="i-file" accept="image/*,application/pdf" hidden></div>
+    <div id="i-pastebox" hidden>
+      <label class="f">Your confirmation email<textarea class="in" id="i-text" rows="6" placeholder="Open the airline's email, select all, copy, and paste it here"></textarea></label>
+      <div class="actions"><button class="btn" id="i-read" type="button">Find my flights</button></div>
+    </div>
+    <div id="i-found"></div>`;
+}
+const legKey = (l) => `${l.number}|${l.date}`;
+function renderImported(onPick) {
+  const box = $("#i-found"), imp = state.add.imported;
+  if (!box) return;
+  if (!imp || !imp.flights.length) { box.innerHTML = imp && imp.error ? `<p class="err">${esc(imp.error)}</p>` : ""; return; }
+  const many = imp.flights.length > 1;
+  box.innerHTML = (many ? `<p class="note">Found ${imp.flights.length} flights. Tap one to add it; come back here for the next.</p>` : "")
+    + imp.flights.map((l, i) => {
+      const done = imp.saved.includes(legKey(l));
+      const day = l.date ? fmt(l.date + "T12:00:00Z", "UTC", { weekday: "short", day: "numeric", month: "short" }) : "date?";
+      return `<div class="card cand tap${done ? " done" : ""}" data-i="${i}"><div class="mode-dot">${ic(done ? "check" : "plane")}</div>
+        <div class="grow"><div class="trip-route">${esc(l.number)} · ${esc(day)}</div>
+        <div class="trip-sub">${l.dep && l.arr ? `${esc(l.dep)} → ${esc(l.arr)}` : ""}${l.dep_time ? ` · ${esc(l.dep_time)}` : ""}${l.seat ? ` · seat ${esc(l.seat)}` : ""}${done ? " · added" : ""}</div></div></div>`;
+    }).join("");
+  $$(".cand", box).forEach((el) => el.addEventListener("click", () => {
+    $$(".cand", box).forEach((x) => x.classList.remove("on"));
+    el.classList.add("on");
+    onPick(imp.flights[+el.dataset.i]);
+  }));
+  const left = imp.flights.filter((l) => !imp.saved.includes(legKey(l)));
+  const fresh = imp.fresh;
+  imp.fresh = false;
+  if (fresh && left.length === 1) $(`.cand[data-i="${imp.flights.indexOf(left[0])}"]`, box).click();
+}
+function bindImport(onPick) {
+  const got = (res) => {
+    state.add.imported = { flights: res.flights || [], error: res.error, saved: [], fresh: true };
+    renderImported(onPick);
+    if (!res.flights || !res.flights.length) toast(res.error || "No flights found.");
+  };
+  $("#i-paste").addEventListener("click", () => {
+    $("#i-pastebox").hidden = !$("#i-pastebox").hidden;
+    if (!$("#i-pastebox").hidden) $("#i-text").focus();
+  });
+  $("#i-read").addEventListener("click", async (e) => {
+    const text = $("#i-text").value.trim(), btn = e.currentTarget;
+    if (!text) { toast("Paste the email first."); return; }
+    btn.disabled = true; btn.textContent = "Reading…";
+    try { got(await api("/parse/booking", { method: "POST", body: { text } })); $("#i-pastebox").hidden = true; }
+    catch (err) { toast(err.message); }
+    btn.disabled = false; btn.textContent = "Find my flights";
+  });
+  $("#i-scan").addEventListener("click", () => $("#i-file").click());
+  $("#i-file").addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0], btn = $("#i-scan");
+    e.target.value = "";
+    if (!file) return;
+    btn.disabled = true; btn.textContent = "Reading…";
+    try {
+      const r = await fetch("/api/parse/boarding-pass", { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      got(data);
+    } catch (err) { toast(err.message); }
+    btn.disabled = false; btn.textContent = "Scan boarding pass";
+  });
+  renderImported(onPick);
+}
+
 function formFlight() {
   const f = $("#form");
-  f.innerHTML = `<div class="row"><label class="f">Flight number<input class="in" id="f-num" placeholder="FR8346" autocapitalize="characters" autocomplete="off"></label>
+  f.innerHTML = `${importHtml()}<div class="row"><label class="f">Flight number<input class="in" id="f-num" placeholder="FR8346" autocapitalize="characters" autocomplete="off"></label>
     <label class="f">Date<input class="in" type="date" id="f-date" value="${todayIso()}"></label></div>
     <div class="actions"><button class="btn text" id="f-manual">Enter manually</button><button class="btn" id="f-find">Find flight</button></div>
     <div id="f-results"></div>
@@ -356,11 +427,28 @@ function formFlight() {
       <div class="row"><label class="f">Departs (local)<input class="in" type="time" id="m-dt"></label>
       <label class="f">Arrives (local)<input class="in" type="time" id="m-at"></label></div>
     </div>${extrasHtml("flight")}`;
-  let chosen = null, manual = false;
+  let chosen = null, manual = false, hint = null;
   const pickAirport = (el) => (a) => { el.value = `${a.iata} · ${a.city}`; el.dataset.code = a.iata; };
   typeahead($("#m-dep"), airportFetch, airportRender, pickAirport($("#m-dep")));
   typeahead($("#m-arr"), airportFetch, airportRender, pickAirport($("#m-arr")));
-  $("#f-manual").addEventListener("click", () => { manual = true; chosen = null; $("#f-man").hidden = false; $("#f-results").innerHTML = ""; showExtras(); });
+  $("#f-manual").addEventListener("click", () => {
+    manual = true; chosen = null; $("#f-man").hidden = false; $("#f-results").innerHTML = ""; showExtras();
+    if (hint) {  // fill what the email or pass told us, so only the gaps are left
+      if (hint.dep && !$("#m-dep").value) { $("#m-dep").value = hint.dep; $("#m-dep").dataset.code = hint.dep; }
+      if (hint.arr && !$("#m-arr").value) { $("#m-arr").value = hint.arr; $("#m-arr").dataset.code = hint.arr; }
+      if (hint.dep_time && !$("#m-dt").value) $("#m-dt").value = hint.dep_time;
+      if (hint.arr_time && !$("#m-at").value) $("#m-at").value = hint.arr_time;
+    }
+  });
+  bindImport((leg) => {
+    hint = leg;
+    $("#f-num").value = leg.number;
+    if (leg.date) $("#f-date").value = leg.date;
+    $("#x-ref").value = leg.booking_ref || "";
+    $("#x-seat").value = leg.seat || "";
+    for (const id of ["#m-dep", "#m-arr", "#m-dt", "#m-at"]) { $(id).value = ""; $(id).dataset.code = ""; }
+    if (leg.date) $("#f-find").click(); else toast("Pick the date, then tap Find flight.");
+  });
   $("#f-find").addEventListener("click", async (e) => {
     const btn = e.currentTarget, num = $("#f-num").value.trim(), day = $("#f-date").value;
     if (!num || !day) { toast("Enter the flight number and date."); return; }
@@ -389,6 +477,8 @@ function formFlight() {
     const day = $("#f-date").value, num = $("#f-num").value.trim();
     const body = { kind: "flight", date: day, number: num, ...collectExtras() };
     if (chosen && !manual) body.candidate = chosen;
+    const imp = state.add.imported;
+    if (imp && hint) imp.saved.push(legKey(hint));
     else {
       Object.assign(body, { dep: $("#m-dep").dataset.code || $("#m-dep").value.trim().slice(0, 3),
         arr: $("#m-arr").dataset.code || $("#m-arr").value.trim().slice(0, 3), dep_time: $("#m-dt").value, arr_time: $("#m-at").value || null });

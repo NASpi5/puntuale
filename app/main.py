@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, db, live, lookup, photos, refdata, reminders, routing, scheduler, stats
+from . import booking, config, db, live, lookup, photos, refdata, reminders, routing, scheduler, stats
 from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, tfl, transitous, viaggiatreno
 from .providers.http import ProviderError, aclose, request
 from .util import iso, local_to_utc, now_utc, parse_dt, tz
@@ -208,6 +208,30 @@ class TrainLookup(BaseModel):
 @app.post("/api/lookup/it-train")
 async def lookup_it_train(body: TrainLookup):
     return await lookup.lookup_it_train(body.number, body.date)
+
+
+class BookingText(BaseModel):
+    text: str = Field(min_length=1, max_length=100_000)
+
+
+@app.post("/api/parse/booking")
+def parse_booking(body: BookingText):
+    """Find flight numbers, dates and the booking reference in a pasted confirmation email."""
+    return booking.parse_booking_text(body.text)
+
+
+MAX_PASS_BYTES = 15 * 1024 * 1024
+
+
+@app.post("/api/parse/boarding-pass")
+async def parse_boarding_pass(req: Request):
+    """Body: the raw image or PDF. Reads the barcode on the pass (decoded here, on your Pi)."""
+    data = await req.body()
+    if not data:
+        raise HTTPException(400, "No file received")
+    if len(data) > MAX_PASS_BYTES:
+        raise HTTPException(413, "That file is too big (15 MB max)")
+    return await asyncio.to_thread(booking.read_boarding_pass, data, req.headers.get("content-type"))
 
 
 # ---------------------------------------------------------------- trips
