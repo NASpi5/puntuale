@@ -773,3 +773,25 @@ def test_boarding_pass_barcode_image(client):
         ("BA2558", "12A", "K7XQ2D", "LCY"), ("BA2559", "14C", "K7XQ2D", "BRI")]
     bad = client.post("/api/parse/boarding-pass", content=b"not an image", headers={"Content-Type": "image/png"}).json()
     assert bad["flights"] == [] and bad["error"]
+
+
+def test_one_run_splits_a_there_and_back_trip():
+    from app.italy import one_run
+    names = ["TARANTO", "MASSAFRA", "GIOIA DEL COLLE", "BARI CENTRALE", "GIOIA DEL COLLE", "MASSAFRA", "TARANTO"]
+    stops = [{"name": n, "arr": f"a{i}", "dep": f"d{i}"} for i, n in enumerate(names)]
+    # REG 19826 boarded at Taranto, headsign Bari: it ends at Bari.
+    s, b = one_run(stops, 0, "BARI CENTRALE")
+    assert [x["name"] for x in s] == names[:4] and b == 0 and s[-1]["dep"] is None and s[-1]["arr"] == "a3"
+    # REG 19827 boarded at Bari: it starts there and runs to Taranto.
+    s, b = one_run(stops, 3, "TARANTO")
+    assert [x["name"] for x in s] == names[3:] and b == 0 and s[0]["arr"] is None and s[0]["dep"] == "d3"
+    # Boarded after the turn: Gioia del Colle on the way back, the second time it appears.
+    s, b = one_run(stops, 4, "TARANTO")
+    assert [x["name"] for x in s] == names[3:] and s[b]["dep"] == "d4"
+    # A train that really reverses on the way (headsign elsewhere) keeps all its stops.
+    rev = ["BOLOGNA", "FIRENZE RIFREDI", "FIRENZE S.M.N.", "FIRENZE RIFREDI", "PISA CENTRALE"]
+    stops2 = [{"name": n, "arr": None, "dep": None} for n in rev]
+    assert [x["name"] for x in one_run(stops2, 0, "PISA CENTRALE")[0]] == rev
+    # No headsign, no turn: unchanged.
+    plain = stops2[:3]
+    assert one_run(plain, 1, None) == (plain, 1)

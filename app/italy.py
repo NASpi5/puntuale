@@ -85,10 +85,41 @@ async def find_train(number: str, day: str, stop_id: str) -> dict | None:
     if board is None:
         here = rfi.norm((hit.get("place") or {}).get("name"))
         board = next((i for i, s in enumerate(stops) if rfi.norm(s["name"]) == here), 0)
+    stops, board = one_run(stops, board, hit.get("headsign"))
     name = hit.get("displayName") or want
     return {"number": want, "name": name, "category": name.split(" ")[0] if " " in name else None,
             "operator": pretty(hit.get("agencyName")), "trip_id": hit["tripId"], "day": day,
             "origin_name": stops[0]["name"], "destination": stops[-1]["name"], "stops": stops, "board_index": board}
+
+
+def one_run(stops: list[dict], board: int, headsign: str | None = None) -> tuple[list[dict], int]:
+    """Only the train you board, when the timetable joins two runs into one trip.
+
+    Some feeds glue a train to the one it turns into at the terminus (REG 19826 Taranto-Bari and REG 19827
+    Bari-Taranto come as one trip that goes there and back). The train turns round where the stops before
+    and after are the same station. Boarding after a turn, the run before it isn't yours. Boarding before
+    it, your train ends there only if that's its headsign: some single trains do reverse on the way.
+    Returns the stops and the boarding index within them.
+    """
+    def key(i):
+        return rfi.norm(stops[i].get("name"))
+
+    want = rfi.norm(headsign) if headsign else None
+    k = 1
+    while k < len(stops) - 1:
+        if key(k - 1) == key(k + 1):  # turns round at k
+            if board >= k:
+                stops, board, k = stops[k:], board - k, 0
+            elif want and key(k) == want:
+                stops = stops[:k + 1]
+                break
+        k += 1
+    end = next((i for i in range(board + 1, len(stops)) if want and key(i) == want), None)
+    if end is not None:
+        stops = stops[:end + 1]
+    if len(stops) >= 2:
+        stops = [{**stops[0], "arr": None}, *stops[1:-1], {**stops[-1], "dep": None}]
+    return stops, board
 
 
 def your_stops(stops: list[dict] | None, dep_name: str, arr_name: str, dep_code=None, arr_code=None) -> list[dict]:
