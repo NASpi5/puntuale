@@ -250,6 +250,28 @@ def test_routes_home_and_centre(client, mock):
     assert any(c.url.path == "/api/v7/plan" for c in mock.calls) and any(c.url.path == "/api/v6/plan" for c in mock.calls)
 
 
+def test_airport_routes_use_the_airport_station(client, mock, monkeypatch):
+    from app.providers import transitous
+    asked = []
+
+    async def fake_geocode(text, near=None, place_type=None, limit=6):
+        asked.append((text, place_type))
+        return [{"name": "Stansted Mountfitchet", "lat": 51.9015, "lon": 0.1995, "type": "STOP"},
+                {"name": "Stansted Airport", "lat": 51.88883, "lon": 0.26087, "type": "STOP"},
+                {"name": "Bishop's Stortford", "lat": 51.8665, "lon": 0.1648, "type": "STOP"}]
+    monkeypatch.setattr(transitous, "geocode", fake_geocode)
+    client.post("/api/places", json={"name": "Home", "lat": 51.51945, "lon": -0.12697, "is_home": True})
+    r = client.post("/api/trips", json={"kind": "flight", "date": future_day(10), "number": "FR8347", "dep": "BRI",
+                                        "arr": "STN", "dep_time": "10:35", "arr_time": "12:20"})
+    client.get(f"/api/trips/{r.json()['id']}/routes")
+    tfl_call = next(c for c in mock.calls if c.url.host == "api.tfl.gov.uk")
+    assert "51.88883,0.26087" in str(tfl_call.url)  # the station under the terminal, not the runway
+    assert asked and all(t == "STOP" for _, t in asked)
+    n = len(asked)
+    client.get(f"/api/trips/{r.json()['id']}/routes?refresh=1")
+    assert len(asked) == n  # looked up once, then kept
+
+
 def test_place_search_postcode(client, mock):
     res = client.get("/api/search/places?q=WC1B 3DG").json()["results"]
     assert res[0]["type"] == "POSTCODE" and abs(res[0]["lat"] - 51.5194) < 1e-6

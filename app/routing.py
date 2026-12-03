@@ -5,13 +5,53 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from . import db
+from . import db, refdata
 from .providers import tfl, transitous
 from .providers.http import ProviderError
 from .util import haversine_km, in_london, iso, now_utc, parse_dt, round_coord
 
 log = logging.getLogger("puntuale.routing")
 NEAR_KM = 150
+AIRPORT_WORDS = ("airport", "aeroporto", "aeroport", "aéroport", "aeropuerto", "flughafen", "luchthaven", "lotnisko",
+                 "letiště", "flygplats", "lufthavn", "lentoasema", "havalimani", "terminal")
+
+
+async def airport_access(code: str | None, lat: float, lon: float) -> tuple[float, float]:
+    """Where to route to or from an airport. Reference points sit on the airfield, often mid-runway, and
+    walking routers start badly from there (Stansted's gave a 22-hour route), so use the airport's own
+    station or stop instead: found once with Transitous and kept. Falls back to the reference point."""
+    code = (code or "").strip().upper()
+    if not code or not transitous.configured():
+        return lat, lon
+    key = f"airport-access-{code}"
+    hit = db.cache_get(key, max_age_s=180 * 86400)
+    if hit:
+        return hit[0], hit[1]
+    ap = refdata.airport(code) or {}
+    near, named = [], []
+    try:
+        for text in [q for q in dict.fromkeys([ap.get("name"), ap.get("city")]) if q]:
+            for s in await transitous.geocode(text, near=(lat, lon), place_type="STOP", limit=10):
+                if s.get("lat") is None or s.get("lon") is None:
+                    continue
+                d = haversine_km(lat, lon, s["lat"], s["lon"])
+                if d > 6:
+                    continue
+                near.append((d, s))
+                if any(w in (s.get("name") or "").lower() for w in AIRPORT_WORDS):
+                    named.append((d, s))
+            if named:
+                break
+    except ProviderError as exc:
+        log.info("airport access lookup for %s failed: %s", code, exc.message)
+        return lat, lon
+    pool = named or [x for x in near if x[0] <= 2.5]
+    point = (lat, lon)
+    if pool:
+        pick = min(pool, key=lambda x: x[0])[1]
+        point = (pick["lat"], pick["lon"])
+    db.cache_put(key, list(point))
+    return point
 
 
 def _bucket(dt: datetime) -> str:
@@ -120,7 +160,11 @@ async def ways_from_arrival(trip: dict, refresh: bool = False, live: dict | None
         centre = await city_centre(trip.get("arr_city"), (arrival["lat"], arrival["lon"]))
         if centre and haversine_km(arrival["lat"], arrival["lon"], centre["lat"], centre["lon"]) > 2:
             targets.append(("centre", centre["name"], centre))
-    results = await asyncio.gather(*(route(arrival, dst, when, refresh) for _, _, dst in targets))
+    origin = arrival
+    if trip["kind"] == "flight":
+        alat, alon = await airport_access(trip.get("arr_code"), arrival["lat"], arrival["lon"])
+        origin = {**arrival, "lat": alat, "lon": alon}
+    results = await asyncio.gather(*(route(origin, dst, when, refresh) for _, _, dst in targets))
     routes = []
     for (kind, label, dst), res in zip(targets, results):
         routes.append({"kind": kind, "label": label, "lat": dst["lat"], "lon": dst["lon"], **res})
@@ -157,7 +201,10 @@ async def getting_there(trip: dict, buffer_min: int, refresh: bool = False) -> d
     dep = parse_dt(trip["sched_dep"])
     target_arrival = dep - timedelta(minutes=buffer_min)
     src = {"name": home["name"], "lat": home["lat"], "lon": home["lon"], "private": True}
-    dst = {"name": trip.get("dep_name"), "lat": trip["dep_lat"], "lon": trip["dep_lon"]}
+    dlat, dlon = trip["dep_lat"], trip["dep_lon"]
+    if trip["kind"] == "flight":
+        dlat, dlon = await airport_access(trip.get("dep_code"), dlat, dlon)
+    dst = {"name": trip.get("dep_name"), "lat": dlat, "lon": dlon}
     # Arrive-by search, then take the latest option that still gets there in time.
     res = await route(src, dst, target_arrival, refresh, arrive_by=True)
     slack = timedelta(minutes=2)

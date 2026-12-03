@@ -532,8 +532,16 @@ async def debug(provider: str, req: Request):
         f, t = q["from"].split(","), q["to"].split(",")
         return {"journeys": await tfl.journeys(f[0], f[1], t[0], t[1], now_utc())}
     if provider == "transitous":
-        f, t = q["from"].split(","), q["to"].split(",")
-        return {"itineraries": await transitous.plan(f[0], f[1], t[0], t[1], now_utc())}
+        async def point(v: str):
+            if len(v) == 3 and v.isalpha():  # an airport code: route from its station, as trips do
+                ap = refdata.airport(v)
+                if not ap:
+                    raise HTTPException(400, f"unknown airport {v}")
+                return await routing.airport_access(v, ap["lat"], ap["lon"])
+            a, b = v.split(",")
+            return float(a), float(b)
+        f, t = await point(q["from"]), await point(q["to"])
+        return {"from": f, "to": t, "itineraries": await transitous.plan(f[0], f[1], t[0], t[1], now_utc())}
     raise HTTPException(404, "unknown provider")
 
 
