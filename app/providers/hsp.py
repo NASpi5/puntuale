@@ -83,6 +83,8 @@ def metrics_panel(services: list[dict]) -> dict | None:
         rids.extend((s.get("serviceAttributesMetrics") or {}).get("rids") or [])
         for m in s.get("Metrics") or []:
             tol = _int(m.get("tolerance_value"))
+            if tol <= 0:  # HSP always adds a right-time bucket; "within 0 min" reads as a bug
+                continue
             ok, bad = _int(m.get("num_tolerance")), _int(m.get("num_not_tolerance"))
             t = totals.setdefault(tol, [0, 0])
             t[0] += ok

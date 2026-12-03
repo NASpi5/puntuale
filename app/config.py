@@ -69,8 +69,9 @@ LDB_URL = rdm_base(env("LDB_URL", "https://api1.raildata.org.uk/1010-live-depart
 # Destination photos on the trip cards, fetched by the Pi from Wikimedia Commons (place names only).
 DESTINATION_PHOTOS = env("DESTINATION_PHOTOS", "1") not in ("0", "false", "no", "off")
 
-# Trenitalia ViaggiaTreno (unofficial, no key)
-VIAGGIATRENO_URL = env("VIAGGIATRENO_URL", "https://www.viaggiatreno.it/infomobilita/resteasy/viaggiatreno").rstrip("/")
+# Trenitalia ViaggiaTreno (unofficial, no key). The site serves this API over plain http: https:// sends
+# browsers there and returns 403 to scripts. It only ever carries train numbers and station codes.
+VIAGGIATRENO_URL = env("VIAGGIATRENO_URL", "http://www.viaggiatreno.it/infomobilita/resteasy/viaggiatreno").rstrip("/")
 ITALIAN_TRAINS_ENABLED = env("ITALIAN_TRAINS_ENABLED", "1") == "1"
 
 # TfL Unified API (app key optional, raises rate limits)
