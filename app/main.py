@@ -581,6 +581,13 @@ async def trip_routes(tid: int, refresh: bool = False):
     trip = db.get_trip(tid)
     if not trip:
         raise HTTPException(404, "Trip not found")
+    if refresh and parse_dt(trip["sched_dep"]) > now_utc():  # the refresh button: work out the time to leave again too
+        try:
+            await asyncio.wait_for(reminders.compute_leave(trip, refresh=True), timeout=20)
+        except (asyncio.TimeoutError, ProviderError):
+            pass
+        trip = db.get_trip(tid)
+        reminders.sync_auto(trip)
     conn = itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))
     if conn["after"]:
         onward = {"from": trip.get("arr_name") or trip.get("arr_code"), "routes": [], "note": None,

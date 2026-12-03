@@ -432,6 +432,11 @@ def test_leave_by_prefers_the_obvious_route(client, mock, monkeypatch):
     best = asyncio.run(routing.getting_there(trip, 120))["best"]
     assert routing.signature(best) == ("Northern", "DLR") and best["start"] == f"{day}T07:10:00Z"
     assert [routing.signature(o) for o in routing.rank(options)][0] == ("Northern", "DLR")
+    # The refresh button works the time to leave out again (a stored one may predate a better route).
+    db.merge_options(trip["id"], {"leave": {"at": f"{day}T07:11:00Z", "legs": [{"mode": "rail", "line": "Windrush"}]}})
+    client.get(f"/api/trips/{trip['id']}/routes?refresh=1")
+    leave = db.get_trip(trip["id"])["options"]["leave"]
+    assert [x["line"] for x in leave["legs"]] == ["Northern", "DLR"] and leave["at"] == f"{day}T07:10:00Z"
 
 
 def test_tfl_asks_for_rail_options_too(client, mock):

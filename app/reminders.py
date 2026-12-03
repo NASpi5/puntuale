@@ -157,7 +157,7 @@ def fmt_delay_short(m) -> str:
     return f"{m} min late" if m > 0 else ("on time" if m == 0 else f"{-m} min early")
 
 
-async def compute_leave(trip: dict) -> dict | None:
+async def compute_leave(trip: dict, refresh: bool = False) -> dict | None:
     """Route from your nearest saved place to the departure point and store the leave-by time on the trip."""
     settings = db.get_settings()
     buffer = settings["airport_buffer_min"] if trip["kind"] == "flight" else settings["station_buffer_min"]
@@ -165,7 +165,7 @@ async def compute_leave(trip: dict) -> dict | None:
         trip["options"] = db.merge_options(trip["id"], {"leave": None})  # you're already there: it's a connection
         return None
     try:
-        g = await routing.getting_there(trip, buffer)
+        g = await routing.getting_there(trip, buffer, refresh=refresh)
     except ProviderError as exc:
         log.info("leave-time routing failed: %s", exc.message)
         return None
