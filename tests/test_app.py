@@ -419,3 +419,21 @@ def test_transitous_leg_line_prefers_route_name_over_trip_code():
     it = {"displayName": "FR 9545", "tripShortName": "9545", "routeShortName": "FR", "routeLongName": "Frecciarossa"}
     assert _leg_line(it) == "FR 9545"
     assert _leg_line({"routeShortName": "Elizabeth line"}) == "Elizabeth line"
+
+
+def test_transitous_drops_itineraries_with_flights():
+    from app.providers.transitous import summarize
+    walk = {"mode": "WALK", "duration": 300, "from": {"name": "a"}, "to": {"name": "b"}}
+    plane = {"mode": "AIRPLANE", "duration": 3600, "displayName": "CAG-BRI", "from": {"name": "BRI"}, "to": {"name": "CAG"}}
+    bus = {"mode": "BUS", "duration": 2400, "displayName": "16", "from": {"name": "Aeroporto"}, "to": {"name": "Centrale"}}
+    out = summarize({"itineraries": [{"duration": 99999, "legs": [walk, plane]}, {"duration": 3300, "legs": [walk, bus]}]})
+    assert [[l["line"] for l in it["legs"] if l["mode"] != "walk"] for it in out] == [["16"]]
+
+
+def test_flight_stats_without_flight_number_skip_lookups(client, mock):
+    import asyncio
+    from app import stats
+    trip = {"kind": "flight", "code": "K7XQ2D", "dep_code": "LCY", "arr_code": "BRI",
+            "sched_dep": "2026-12-17T13:50:00+00:00", "sched_arr": "2026-12-17T19:40:00+00:00"}
+    out = asyncio.run(stats.trip_stats(trip))
+    assert out["errors"] == [] and "K7XQ2D" in out["notes"][0]

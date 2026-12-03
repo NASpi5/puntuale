@@ -62,6 +62,8 @@ async def poll(trip: dict) -> dict:
 async def _poll_flight(trip: dict) -> dict:
     sched = parse_dt(trip["sched_dep"])
     key = refdata.flight_key(trip.get("code") or "")
+    if not key:  # e.g. a booking reference typed where the flight number goes: nothing to look up
+        return {"source": None, "status": "Add the flight number to see live status", "found": False}
     if flightaware.configured():
         ident = refdata.flightaware_ident(trip.get("code") or "", trip.get("airline_icao"))
         found = await flightaware.flights(ident, start=sched - timedelta(hours=12), end=sched + timedelta(hours=12))

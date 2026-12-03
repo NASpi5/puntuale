@@ -129,6 +129,12 @@ async def trip_stats(trip: dict, refresh: bool = False) -> dict:
 
 
 async def _flight_panels(trip, key, refresh, panels, errors, notes, today):
+    if not refdata.flight_key(trip.get("code") or ""):
+        code = trip.get("code") or ""
+        notes.append(f"“{code}” doesn't look like a flight number (like BA2558 or FR8346), so there's nothing to "
+                     "look up. Edit the trip and put the flight number in, and the booking reference in Booking ref."
+                     if code else "Add the flight number (like BA2558) to see how often it's late.")
+        return
     if flightaware.configured():
         ck = f"fa-hist-{key}-{trip.get('dep_code')}"
         age = db.cache_age_s(ck)

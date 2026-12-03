@@ -22,6 +22,10 @@ MODE_MAP = {
     "REGIONAL_FAST_RAIL": "rail", "REGIONAL_RAIL": "rail", "SUBURBAN": "rail", "FUNICULAR": "other",
     "AERIAL_LIFT": "other", "CABLE_CAR": "other", "ODM": "car", "FLEX": "bus",
 }
+# Ground transport only: these routes get you to or from an airport, and with flights allowed the planner
+# happily sent Bari airport -> Bari centre via Cagliari and Florence (45 hours).
+GROUND_MODES = "TRAM,SUBWAY,FERRY,AERIAL_LIFT,FUNICULAR,BUS,COACH,RAIL,HIGHSPEED_RAIL,LONG_DISTANCE," \
+               "NIGHT_RAIL,REGIONAL_FAST_RAIL,REGIONAL_RAIL,SUBURBAN,ODM,FLEX"
 
 
 def configured() -> bool:
@@ -45,7 +49,8 @@ async def plan(f_lat, f_lon, t_lat, t_lon, when_utc: datetime, arrive_by: bool =
         raise NotConfigured(PROVIDER, "TRANSITOUS_CONTACT not set")
     _check_daily_cap()
     params = {"fromPlace": f"{f_lat},{f_lon}", "toPlace": f"{t_lat},{t_lon}", "time": iso(when_utc),
-              "detailedTransfers": "false", "numItineraries": "4"}
+              "detailedTransfers": "false", "numItineraries": "4",
+              "transitModes": GROUND_MODES}
     if arrive_by:
         params["arriveBy"] = "true"
     versions = (_plan_version[0],) if _plan_version[0] else PLAN_VERSIONS
@@ -101,6 +106,8 @@ def _leg_line(lg: dict) -> str:
 def summarize(data: dict) -> list[dict]:
     out = []
     for it in (data.get("itineraries") or [])[:5]:
+        if any(str(lg.get("mode") or "").upper() == "AIRPLANE" for lg in it.get("legs") or []):
+            continue
         legs = []
         for lg in it.get("legs") or []:
             mode = MODE_MAP.get(str(lg.get("mode") or "").upper(), "other")

@@ -12,8 +12,14 @@ from .util import haversine_km, in_london, iso, now_utc, parse_dt, round_coord
 
 log = logging.getLogger("puntuale.routing")
 NEAR_KM = 150
+# What the airport's own stop is called locally: transit feeds say "Aeroporto", not "Bari / Palese International Airport".
+LOCAL_AIRPORT_WORD = {"IT": "Aeroporto", "PT": "Aeroporto", "BR": "Aeroporto", "ES": "Aeropuerto", "FR": "Aéroport",
+                      "BE": "Airport", "DE": "Flughafen", "AT": "Flughafen", "CH": "Flughafen", "NL": "Luchthaven",
+                      "PL": "Lotnisko", "CZ": "Letiště", "SE": "Flygplats", "DK": "Lufthavn", "NO": "Lufthavn",
+                      "FI": "Lentoasema", "TR": "Havalimanı"}
 AIRPORT_WORDS = ("airport", "aeroporto", "aeroport", "aéroport", "aeropuerto", "flughafen", "luchthaven", "lotnisko",
-                 "letiště", "flygplats", "lufthavn", "lentoasema", "havalimani", "terminal")
+                 "letiště", "flygplats", "lufthavn", "lentoasema", "havalimani",
+                 "havalimanı", "terminal")
 
 
 async def airport_access(code: str | None, lat: float, lon: float) -> tuple[float, float]:
@@ -24,14 +30,16 @@ async def airport_access(code: str | None, lat: float, lon: float) -> tuple[floa
     code = (code or "").strip().upper()
     if not code or not transitous.configured():
         return lat, lon
-    key = f"airport-access2-{code}"
+    key = f"airport-access3-{code}"
     hit = db.cache_get(key, max_age_s=180 * 86400)
     if hit and not (hit.get("fallback") and db.cache_get(key, max_age_s=3 * 86400) is None):
         return hit["lat"], hit["lon"]
     ap = refdata.airport(code) or {}
     near, named = [], []
     try:
-        for text in [q for q in dict.fromkeys([ap.get("name"), ap.get("city")]) if q]:
+        local = LOCAL_AIRPORT_WORD.get((ap.get("country") or "").upper())
+        queries = [ap.get("name"), local, "Airport", ap.get("city")]
+        for text in [q for q in dict.fromkeys(queries) if q]:
             for s in await transitous.geocode(text, near=(lat, lon), place_type="STOP", limit=10):
                 if s.get("lat") is None or s.get("lon") is None:
                     continue
