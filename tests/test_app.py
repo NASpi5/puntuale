@@ -256,7 +256,8 @@ def test_airport_routes_use_the_airport_station(client, mock, monkeypatch):
 
     async def fake_geocode(text, near=None, place_type=None, limit=6):
         asked.append((text, place_type))
-        return [{"name": "Stansted Mountfitchet", "lat": 51.9015, "lon": 0.1995, "type": "STOP"},
+        return [{"name": "London Stansted Airport", "lat": 51.885, "lon": 0.235, "type": "STOP"},  # flight feed, on the runway
+                {"name": "Stansted Mountfitchet", "lat": 51.9015, "lon": 0.1995, "type": "STOP"},
                 {"name": "Stansted Airport", "lat": 51.88883, "lon": 0.26087, "type": "STOP"},
                 {"name": "Bishop's Stortford", "lat": 51.8665, "lon": 0.1648, "type": "STOP"}]
     monkeypatch.setattr(transitous, "geocode", fake_geocode)
@@ -270,6 +271,33 @@ def test_airport_routes_use_the_airport_station(client, mock, monkeypatch):
     n = len(asked)
     client.get(f"/api/trips/{r.json()['id']}/routes?refresh=1")
     assert len(asked) == n  # looked up once, then kept
+
+
+def test_destination_photo_from_commons(client, mock):
+    r = client.post("/api/trips", json={"kind": "flight", "date": future_day(10), "number": "FR8346", "dep": "STN", "arr": "BRI",
+                                        "dep_time": "06:25", "arr_time": "10:05"})
+    tid = r.json()["id"]
+    assert client.get("/api/trips").json()["trips"][0]["photo"] is None  # not fetched yet
+    ph = client.get(f"/api/trips/{tid}/photo").json()["photo"]
+    assert ph["place"] == "Bari" and ph["credit"] == "Jane Doe" and ph["license"] == "CC BY-SA 4.0"
+    assert ph["source"] == "https://commons.wikimedia.org/wiki/File:Bari_lungomare.jpg"  # the Wikidata image, not the collage
+    img = client.get(ph["url"])
+    assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg" and img.content.startswith(b"\xff\xd8\xff")
+    assert any(c.url.host == "it.wikipedia.org" for c in mock.calls)  # Italian Wikipedia first for Italy
+    n = len(mock.calls)
+    assert client.get(f"/api/trips/{tid}/photo").json()["photo"]["url"] == ph["url"]
+    assert len(mock.calls) == n  # kept on the Pi
+    assert client.get("/api/trips").json()["trips"][0]["photo"]["url"] == ph["url"]
+    assert client.get("/api/photos/..%2Fpuntuale.db").status_code == 404
+
+
+def test_train_photo_and_wipe(client, mock):
+    r = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(3), "dep": "LST", "arr": "SSD", "dep_time": "04:40"})
+    ph = client.get(f"/api/trips/{r.json()['id']}/photo").json()["photo"]
+    assert ph["place"] == "London Stansted Airport"  # a train to the airport shows the airport, not the station
+    assert client.get(ph["url"]).status_code == 200
+    client.post("/api/wipe", json={"confirm": "DELETE"})
+    assert client.get(ph["url"]).status_code == 404  # photos go with the trips
 
 
 def test_place_search_postcode(client, mock):

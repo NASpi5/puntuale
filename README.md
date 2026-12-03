@@ -26,6 +26,7 @@ A private trip companion that runs on your own server and installs on your phone
 | Journeys in London | [TfL Unified API](https://api-portal.tfl.gov.uk/) | Free (key optional) | `TFL_APP_KEY` |
 | Journeys elsewhere, address search | [Transitous](https://transitous.org/api/) | Free for open-source, non-commercial apps | `TRANSITOUS_CONTACT` |
 | UK postcode lookup | postcodes.io | Free, no key | – |
+| Destination photos on the trip cards | [Wikimedia Commons](https://commons.wikimedia.org/) (via Wikipedia and Wikidata), fetched and kept by the server | Free, no key; each photo is credited on its trip | `DESTINATION_PHOTOS` |
 
 Every source is optional: the app shows what it has and says what's missing.
 
@@ -142,4 +143,6 @@ TfL Open Data (contains OS data © Crown copyright and database rights) and [Tra
 (© OpenStreetMap contributors). Airports: [mwgg/Airports](https://github.com/mwgg/Airports) (MIT).
 GB stations: [davwheat/uk-railway-stations](https://github.com/davwheat/uk-railway-stations) (ODbL; the
 derived `app/data/uk_stations.json` stays under the ODbL). Flight data: FlightAware, AeroDataBox.
-Icons adapted from Material Symbols (Apache 2.0).
+Icons adapted from Material Symbols (Apache 2.0). Typeface: [Barlow](https://github.com/jpt/barlow) by Jeremy Tribby
+(SIL Open Font License 1.1, see `static/fonts/`). Destination photos: Wikimedia Commons contributors, under the licence
+shown with each photo; they are downloaded at run time and never stored in this repository.

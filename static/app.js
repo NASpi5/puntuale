@@ -34,7 +34,7 @@ function toast(msg, ms = 3200) {
 
 const homeTz = () => (state.config && state.config.home_tz) || "Europe/London";
 function fmt(iso, tz, opts) {
-  if (!iso) return "—";
+  if (!iso) return "–";
   try { return new Intl.DateTimeFormat("en-GB", { timeZone: tz || homeTz(), ...opts }).format(new Date(iso)); }
   catch (e) { return new Intl.DateTimeFormat("en-GB", opts).format(new Date(iso)); }
 }
@@ -80,7 +80,7 @@ const todayIso = () => localParts(new Date().toISOString(), homeTz()).date;
 const KIND = {
   flight: { icon: "plane", label: "Flight" },
   uk_rail: { icon: "train", label: "UK train" },
-  it_rail: { icon: "fast", label: "Italian train" },
+  it_rail: { icon: "train", label: "Italian train" },
 };
 const MODE_ICON = { walk: "walk", bus: "bus", coach: "bus", subway: "subway", rail: "train", tram: "tram", ferry: "ferry", plane: "plane", bike: "bike", car: "car", other: "pin" };
 
@@ -91,6 +91,47 @@ function subLine(t) {
   if (t.kind === "flight") return [t.code, t.operator].filter(Boolean).join(" · ");
   if (t.kind === "it_rail") return [`Train ${t.code}`, `${t.dep_name} → ${t.arr_name}`].join(" · ");
   return `${t.dep_name} → ${t.arr_name}`;
+}
+
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+const fDayLong = (iso, tz) => fmt(iso, tz, { weekday: "long", day: "numeric", month: "long" });
+const POSTER = { flight: "flight", uk_rail: "train", it_rail: "train" };
+function lateTxt(m) {
+  m = Math.round(m || 0);
+  return m === 0 ? "on time" : m > 0 ? `${m} min late` : `${-m} min early`;
+}
+/* The big name on a card: the city you're going to. Trains name a station, so take its town. */
+const IT_STATION_WORDS = new Set(["centrale", "c.le", "termini", "tiburtina", "ostiense", "porta", "garibaldi", "rogoredo",
+  "lambrate", "smistamento", "marittima", "aeroporto", "mestre", "afragola", "santa", "nord", "sud", "est", "ovest", "centro", "stazione"]);
+function itTown(name) {
+  const out = [];
+  for (const tok of String(name || "").split(/\s+/).filter(Boolean)) {
+    const low = tok.toLowerCase();
+    if (out.length && (IT_STATION_WORDS.has(low) || /^[psc]\./.test(low))) break;
+    out.push(tok);
+  }
+  return out.join(" ");
+}
+function destTitle(t) {
+  if (t.kind === "flight") return t.arr_city || shortName(t.arr_name) || t.arr_code || "?";
+  const name = t.arr_name || t.arr_code || "?";
+  if (t.kind === "uk_rail" && /^london\s/i.test(name)) return "London";
+  if (t.kind === "it_rail") return itTown(name) || name;
+  return name;
+}
+/* The station, when the big title is its town. */
+function destStation(t) {
+  if (t.kind === "flight") return "";
+  const name = t.arr_name || "", title = destTitle(t);
+  if (!name || name === title) return "";
+  return name.toLowerCase().startsWith(title.toLowerCase() + " ") ? name.slice(title.length + 1) : name;
+}
+const endLabel = (t, side) => (t.kind === "it_rail" ? t[`${side}_name`] : t[`${side}_code`] || t[`${side}_name`]) || "";
+function serviceLabel(t) {
+  if (t.kind === "flight") return t.code || "Flight";
+  if (t.code) return `Train ${t.code}`;
+  const mins = t.sched_arr ? (new Date(t.sched_arr) - new Date(t.sched_dep)) / 60000 : null;
+  return mins ? dur(mins) : "Train";
 }
 
 function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; }
@@ -122,51 +163,79 @@ function verdictChip(v) {
   const pct = v.on_time_pct != null ? ` · ${Math.round(v.on_time_pct)}%` : "";
   return `<span class="chip ${esc(v.tone)}">${ic("clock")}${esc(v.label)}${pct}</span>`;
 }
-function liveChips(l, kind) {
-  if (!l || !l.found) return l && l.status ? `<span class="chip neutral">${esc(l.status)}</span>` : "";
-  let out = "";
-  if (l.cancelled) out += `<span class="chip bad">Cancelled</span>`;
-  else if (l.dep_act) out += `<span class="chip neutral">${kind === "flight" ? "Departed" : "Left"} ${delayTxt(l.dep_delay_now)}</span>`;
-  else if ((l.dep_delay_now || 0) >= 5) out += `<span class="chip warn">Delayed ${Math.round(l.dep_delay_now)} min</span>`;
-  else if (l.unknown_delay) out += `<span class="chip warn">Delayed</span>`;
-  else out += `<span class="chip good">On time</span>`;
-  const spot = kind === "flight" ? l.gate : l.platform;
-  if (spot) out += `<span class="chip primary">${kind === "flight" ? "Gate" : "Platform"} ${esc(spot)}</span>`;
-  return out;
+/* Live state in a service-status board's words. */
+function liveStatus(l, kind) {
+  if (!l || !l.found) return null;
+  const late = Math.round(l.dep_delay_now || 0);
+  if (l.cancelled) return { tone: "bad", text: "Cancelled" };
+  if (l.arr_act) return { tone: "neutral", text: "Arrived" };
+  if (l.dep_act) return { tone: late >= 15 ? "warn" : "good", text: `${kind === "flight" ? "Departed" : "Left"} ${lateTxt(l.dep_delay_now)}` };
+  if (late >= 15) return { tone: "bad", text: `Delayed ${late} min` };
+  if (late >= 5) return { tone: "warn", text: `Delayed ${late} min` };
+  if (l.unknown_delay) return { tone: "warn", text: "Delayed" };
+  return { tone: "good", text: "On time" };
 }
 function reminderChip(r) {
   return r ? `<span class="chip">${ic("bell")}${esc(fDayTime(r.due))}</span>` : "";
 }
 
-/* ---------------------------------------------------------------- trips list */
-function heroCard(t) {
-  return `<div class="card tonal hero tap" data-trip="${t.id}">
-    <div class="trip-head"><div class="mode-dot">${ic(KIND[t.kind].icon)}</div>
-      <div><div class="trip-route">${esc(routeTitle(t))}</div><div class="trip-sub">${esc(subLine(t))}</div></div>
-      <div class="countdown">${esc(until(t.sched_dep))}</div></div>
-    <div class="times">
-      <div><div class="t">${fTime(t.sched_dep, t.dep_tz)}</div><div class="t-sub">${esc(t.dep_code || "")} · ${esc(fDay(t.sched_dep, t.dep_tz))}</div></div>
-      <div class="arrow">${ic(KIND[t.kind].icon)}</div>
-      <div class="right"><div class="t">${t.sched_arr ? fTime(t.sched_arr, t.arr_tz) : "—"}</div>
-        <div class="t-sub">${esc(t.arr_code || "")}${t.sched_arr && t.arr_tz !== t.dep_tz ? " · " + esc(tzAbbr(t.sched_arr, t.arr_tz)) : ""}</div></div>
-    </div>
-    <div class="trip-meta">${t.state === "live" ? liveChips(t.live, t.kind) : ""}${verdictChip(t.verdict)}${reminderChip(t.next_reminder)}</div>
-  </div>`;
+/* ---------------------------------------------------------------- photos */
+const posterIcon = (t) => `<svg class="poster-ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${KIND[t.kind].icon}"/></svg>`;
+const photoImg = (p) => (p ? `<img class="ph" src="${esc(p.url)}" alt="" decoding="async">` : "");
+function creditHtml(p) {
+  if (!p) return "";
+  const who = [p.credit, p.license].filter(Boolean).join(", ");
+  return `<a class="hero-credit" href="${esc(p.source || "#")}" target="_blank" rel="noopener noreferrer">Photo: ${esc(who)}, Wikimedia Commons</a>`;
 }
-function tripCard(t) {
-  const right = t.state === "past" ? fDay(t.sched_dep, t.dep_tz) : until(t.sched_dep);
-  return `<div class="card tap" data-trip="${t.id}">
-    <div class="trip-head"><div class="mode-dot">${ic(KIND[t.kind].icon)}</div>
-      <div><div class="trip-route">${esc(routeTitle(t))}</div>
-      <div class="trip-sub">${esc(fDayTime(t.sched_dep, t.dep_tz))} · ${esc(t.kind === "flight" ? t.code : (t.code ? "Train " + t.code : dur((new Date(t.sched_arr || t.sched_dep) - new Date(t.sched_dep)) / 60000) || KIND[t.kind].label))}</div></div>
-      <div class="countdown">${esc(right)}</div></div>
-    ${t.verdict && t.verdict.label ? `<div class="trip-meta">${verdictChip(t.verdict)}</div>` : ""}
-  </div>`;
+function revealPhotos(root = document) {
+  $$("img.ph", root).forEach((img) => {
+    if (img.complete && img.naturalWidth) img.classList.add("shown");
+    else img.addEventListener("load", () => img.classList.add("shown"), { once: true });
+  });
+}
+/* Ask the Pi for photos it hasn't fetched yet, one at a time, and fade each in where it belongs. */
+async function fillPhotos(trips) {
+  if (state.config && state.config.photos === false) return;
+  for (const t of trips) {
+    if (t.photo) continue;
+    let p = null;
+    try { p = (await api(`/trips/${t.id}/photo`)).photo; } catch (e) { p = null; }
+    if (!p) continue;
+    trips.filter((x) => x.id === t.id).forEach((x) => { x.photo = p; });
+    $$(`[data-ph="${t.id}"]`).forEach((w) => {
+      if ($("img.ph", w)) return;
+      w.insertAdjacentHTML("afterbegin", photoImg(p));
+      if (w.classList.contains("hero")) w.insertAdjacentHTML("beforeend", creditHtml(p));
+      revealPhotos(w);
+    });
+  }
+}
+
+/* ---------------------------------------------------------------- trips list */
+function postcard(t, big) {
+  const st = t.state === "live" ? liveStatus(t.live, t.kind) : null;
+  const v = t.verdict;
+  const right = st ? `<span class="pill ${st.tone}"><i></i>${esc(st.text)}</span>`
+    : v && v.on_time_pct != null ? `<span class="pill ${esc(v.tone)}"><i></i>${Math.round(v.on_time_pct)}% on time</span>` : "";
+  return `<a class="postcard${big ? " big" : ""}" href="#/trip/${t.id}">
+    <div class="ph-wrap poster-${POSTER[t.kind]}" data-ph="${t.id}">${photoImg(t.photo)}${posterIcon(t)}
+      <div class="pc-top"><span class="pill yellow">${esc(cap(until(t.sched_dep)))}</span>${right}</div>
+      <div class="pc-city"><h2>${esc(destTitle(t))}</h2><p>${esc(fDayLong(t.sched_dep, t.dep_tz))}${destStation(t) ? `<br>${esc(destStation(t))}` : ""}</p></div>
+    </div>
+    <div class="stub">
+      <div><div class="t">${fTime(t.sched_dep, t.dep_tz)}</div><div class="c">${esc(endLabel(t, "dep"))}</div></div>
+      <div class="track">${ic(KIND[t.kind].icon)}<span>${esc(serviceLabel(t))}</span></div>
+      <div class="r"><div class="t">${t.sched_arr ? fTime(t.sched_arr, t.arr_tz) : "–"}</div><div class="c">${esc(endLabel(t, "arr"))}</div></div>
+    </div></a>`;
+}
+function pastRow(t) {
+  return `<a class="past" href="#/trip/${t.id}"><span class="thumb poster-${POSTER[t.kind]}" data-ph="${t.id}">${photoImg(t.photo)}${ic(KIND[t.kind].icon)}</span>
+    <span class="grow"><b>${esc(destTitle(t))}</b><span class="s">${esc(fDay(t.sched_dep, t.dep_tz))}, ${esc(serviceLabel(t))}</span></span></a>`;
 }
 
 async function viewTrips() {
-  app.innerHTML = bar(`Puntuale<small>${esc(fmt(new Date().toISOString(), homeTz(), { weekday: "long", day: "numeric", month: "long" }))}</small>`, false, [themeBtn(), settingsBtn()])
-    + `<main><div class="sk"></div><div class="sk"></div><div class="sk"></div></main>`
+  app.innerHTML = bar(`Puntuale<small>${esc(fDayLong(new Date().toISOString(), homeTz()))}</small>`, false, [themeBtn(), settingsBtn()])
+    + `<main><div class="sk tall"></div><div class="sk"></div></main>`
     + `<button class="fab" id="fab">${ic("add")} Add trip</button>`;
   bindBar();
   $("#fab").addEventListener("click", () => { location.hash = "#/add"; });
@@ -176,9 +245,8 @@ async function viewTrips() {
   const past = trips.filter((t) => t.state === "past").reverse();
   let html = "";
   if (!state.places.length) {
-    html += `<a class="card tap" href="#/settings" style="display:block;text-decoration:none;color:inherit">
-      <div class="trip-head"><div class="mode-dot">${ic("home")}</div><div><div class="trip-route">Add your home</div>
-      <div class="trip-sub">So Puntuale can tell you when to leave and how to get back.</div></div></div></a>`;
+    html += `<a class="nudge" href="#/settings">${ic("home", "lg")}<span><b>Add your home</b>
+      <span>So Puntuale can tell you when to leave and how to get back.</span></span></a>`;
   }
   if (!trips.length) {
     html += `<div class="empty">${ic("luggage")}<h2>No trips yet</h2><p>Add a flight or train and Puntuale will tell you how often it runs late,
@@ -186,14 +254,16 @@ async function viewTrips() {
       <button class="btn" id="first-trip">${ic("add")} Add your first trip</button></div>`;
   }
   if (up.length) {
-    html += heroCard(up[0]);
-    if (up.length > 1) html += `<div class="section-title">Coming up</div>` + up.slice(1).map(tripCard).join("");
+    html += postcard(up[0], true);
+    if (up.length > 1) html += `<h2 class="section-title">Later</h2>` + up.slice(1).map((t) => postcard(t, false)).join("");
   }
-  if (past.length) html += `<details class="more"><summary class="section-title">Past trips (${past.length})</summary>${past.map(tripCard).join("")}</details>`;
+  if (past.length) html += `<details class="more"><summary class="past-sum">Past trips (${past.length})</summary><div class="past-list">${past.map(pastRow).join("")}</div></details>`;
+  if (trips.length && !(state.config && state.config.photos === false)) html += `<p class="credits-note">Photos from Wikimedia Commons. Each trip credits its photographer.</p>`;
   $("main").innerHTML = html;
-  $$("[data-trip]").forEach((el) => el.addEventListener("click", () => { location.hash = `#/trip/${el.dataset.trip}`; }));
+  revealPhotos();
   const first = $("#first-trip");
   if (first) first.addEventListener("click", () => { location.hash = "#/add"; });
+  fillPhotos([...up, ...past]);
 }
 
 /* ---------------------------------------------------------------- typeahead */
@@ -403,27 +473,42 @@ function formIt() {
 }
 
 /* ---------------------------------------------------------------- trip detail */
+const onwardTitle = (t) => (t.kind === "flight" ? "After you land" : "After you arrive");
+
 async function viewTrip(id) {
   clearTimers();
-  app.innerHTML = bar(`<span id="ttl">Trip</span>`, true, [
-    `<button class="icon-btn" id="t-refresh" aria-label="Refresh">${ic("refresh")}</button>`, themeBtn()])
-    + `<main id="trip"><div class="sk"></div><div class="sk"></div><div class="sk"></div></main>`;
+  app.innerHTML = `<div class="topbar" id="tb" aria-hidden="true"><span id="tb-title"></span></div>
+    <button class="float-btn back" data-act="back" aria-label="Back">${ic("back")}</button>
+    <div class="float-tools"><button class="float-btn" id="t-refresh" aria-label="Refresh">${ic("refresh")}</button>
+      <button class="float-btn" data-act="theme" aria-label="Day or night">${ic(themeIcon())}</button></div>
+    <div id="trip"><div class="hero poster-flight"></div><div class="sheet"><div class="sheet-in"><div class="sk"></div><div class="sk"></div></div></div></div>`;
   bindBar();
   let t;
-  try { t = await api(`/trips/${id}`); } catch (e) { $("#trip").innerHTML = errorCard(e); return; }
-  $("#ttl").textContent = t.kind === "flight" ? t.code : (t.code ? `Train ${t.code}` : KIND[t.kind].label);
-  $("#trip").innerHTML = tripHero(t)
-    + `<div id="c-live"></div>
-       <div class="card" id="c-punct"><h2>${ic("clock")} How often is it late?</h2><div class="sk"></div><div class="sk"></div></div>
-       <div class="card" id="c-rem"></div>
-       <div class="card" id="c-check"></div>
-       <div class="card" id="c-routes"><h2>${ic("home")} Getting there &amp; onward</h2><div class="sk"></div></div>
-       <div class="card" id="c-details"></div>`;
+  try { t = await api(`/trips/${id}`); } catch (e) { $(".sheet-in").innerHTML = errorCard(e); return; }
+  document.title = `${destTitle(t)} | Puntuale`;
+  $("#tb-title").textContent = destTitle(t);
+  const onScroll = () => {
+    const hero = $(".hero");
+    document.body.classList.toggle("scrolled", !!hero && window.scrollY > hero.offsetHeight - 70);
+  };
+  state.onScroll = onScroll;
+  window.addEventListener("scroll", onScroll, { passive: true });
+  $("#trip").innerHTML = tripHero(t) + `<div class="sheet"><div class="sheet-in">
+      <div id="c-live"></div>
+      ${pass(t)}
+      <div id="c-leave"></div>
+      <section class="sec" id="c-punct"><h2>How punctual it is</h2><div class="panel"><div class="sk"></div><div class="sk"></div></div></section>
+      <section class="sec" id="c-routes"><h2>${onwardTitle(t)}</h2><div class="panel"><div class="sk"></div></div></section>
+      <section class="sec" id="c-rem"></section>
+      <section class="sec" id="c-check"></section>
+      <section class="sec" id="c-details"></section></div></div>`;
+  revealPhotos($("#trip"));
+  if (!t.photo) fillPhotos([t]);
   renderReminders(t); renderChecklist(t); renderDetails(t);
   const load = (refresh) => {
     const r = refresh ? "?refresh=1" : "";
-    api(`/trips/${id}/stats${r}`).then(renderPunct).catch((e) => { $("#c-punct").innerHTML = `<h2>${ic("clock")} How often is it late?</h2><p class="err">${esc(e.message)}</p>`; });
-    api(`/trips/${id}/routes${r}`).then((d) => renderRoutes(d, t)).catch((e) => { $("#c-routes").innerHTML = `<h2>${ic("home")} Getting there &amp; onward</h2><p class="err">${esc(e.message)}</p>`; });
+    api(`/trips/${id}/stats${r}`).then(renderPunct).catch((e) => { $("#c-punct").innerHTML = `<h2>How punctual it is</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; });
+    api(`/trips/${id}/routes${r}`).then((d) => renderRoutes(d, t)).catch((e) => { $("#c-routes").innerHTML = `<h2>${onwardTitle(t)}</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; });
     if (t.state !== "past") {
       api(`/trips/${id}/live${r}`).then((d) => renderLive(d, t)).catch(() => {});
     }
@@ -436,48 +521,60 @@ async function viewTrip(id) {
 }
 
 function tripHero(t) {
-  const chips = [];
-  if (t.booking_ref) chips.push(`<span class="chip">Ref ${esc(t.booking_ref)}</span>`);
-  if (t.seat) chips.push(`<span class="chip">Seat ${esc(t.seat)}</span>`);
-  if (t.operator) chips.push(`<span class="chip">${esc(t.operator)}</span>`);
+  const when = t.state === "past" ? "" : `<span class="pill yellow">${esc(cap(until(t.sched_dep)))}</span>`;
+  return `<header class="hero poster-${POSTER[t.kind]}" data-ph="${t.id}">${photoImg(t.photo)}${posterIcon(t)}
+    <div class="hero-text"><h1>${esc(destTitle(t))}</h1>${destStation(t) ? `<p class="hero-station">${esc(destStation(t))}</p>` : ""}
+      <p>${esc(fDayLong(t.sched_dep, t.dep_tz))}${when}</p></div>
+    ${creditHtml(t.photo)}</header>`;
+}
+
+/* The boarding pass: where from and to, when, and the references you get asked for. */
+function pass(t) {
   const mins = t.sched_arr ? (new Date(t.sched_arr) - new Date(t.sched_dep)) / 60000 : null;
-  return `<div class="card tonal hero">
-    <div class="trip-head"><div class="mode-dot">${ic(KIND[t.kind].icon)}</div>
-      <div><div class="trip-route">${esc(routeTitle(t))}</div><div class="trip-sub">${esc(fDay(t.sched_dep, t.dep_tz))}${mins ? " · " + esc(dur(mins)) : ""}</div></div>
-      <div class="countdown">${esc(t.state === "past" ? "done" : until(t.sched_dep))}</div></div>
-    <div class="times">
-      <div><div class="t">${fTime(t.sched_dep, t.dep_tz)}</div><div class="t-sub">${esc(t.kind === "flight" ? `${t.dep_code} · ${shortName(t.dep_name)}` : t.dep_name || t.dep_code)}</div></div>
-      <div class="arrow">${ic(KIND[t.kind].icon)}</div>
-      <div class="right"><div class="t">${t.sched_arr ? fTime(t.sched_arr, t.arr_tz) : "—"}</div><div class="t-sub">${esc(t.kind === "flight" ? `${t.arr_code} · ${shortName(t.arr_name)}` : t.arr_name || t.arr_code)}${t.sched_arr && t.arr_tz !== t.dep_tz ? " · " + esc(tzAbbr(t.sched_arr, t.arr_tz)) : ""}</div></div>
+  const long = t.kind === "it_rail";
+  const code = (side) => (long ? t[`${side}_name`] : t[`${side}_code`] || t[`${side}_name`]) || "?";
+  const place = (side) => (t.kind === "flight" ? shortName(t[`${side}_name`]) : t.kind === "uk_rail" ? t[`${side}_name`] : "");
+  const tzNote = t.sched_arr && t.arr_tz !== t.dep_tz ? `<small>${esc(tzAbbr(t.sched_arr, t.arr_tz))}</small>` : "";
+  const facts = [];
+  if (t.code) facts.push([t.kind === "flight" ? "Flight" : "Train", t.code]);
+  if (t.operator) facts.push(["Operator", t.operator]);
+  if (t.booking_ref) facts.push(["Booking ref", t.booking_ref]);
+  if (t.seat) facts.push(["Seat", t.seat]);
+  return `<article class="pass" aria-label="Trip summary">
+    <div class="pass-top">
+      <div><div class="code${long ? " long" : ""}">${esc(code("dep"))}</div><div class="time">${fTime(t.sched_dep, t.dep_tz)}</div><div class="place">${esc(place("dep"))}</div></div>
+      <div class="mid">${ic(KIND[t.kind].icon)}<span>${esc(mins ? dur(mins) : "")}</span></div>
+      <div class="r"><div class="code${long ? " long" : ""}">${esc(code("arr"))}</div>
+        <div class="time">${t.sched_arr ? fTime(t.sched_arr, t.arr_tz) : "–"}${tzNote}</div><div class="place">${esc(place("arr"))}</div></div>
     </div>
-    ${chips.length ? `<div class="trip-meta">${chips.join("")}</div>` : ""}
-  </div>`;
+    ${facts.length ? `<div class="perf" aria-hidden="true"></div>
+    <dl class="facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>` : ""}
+  </article>`;
 }
 
 function renderLive(d, t) {
   const el = $("#c-live");
-  const l = d.live;
   if (!el) return;
-  if (!d.in_window && !(l && l.found)) {
-    el.innerHTML = "";
-    return;
-  }
-  if (!l) { el.innerHTML = `<div class="card"><h2><span class="pulse"></span> Live</h2><p class="muted">Checking…</p></div>`; return; }
+  const l = d.live;
+  if (!d.in_window && !(l && l.found)) { el.innerHTML = ""; return; }
+  if (!l) { el.innerHTML = `<div class="status"><div class="s-main"><b>Live</b><span><span class="pulse"></span>Checking</span></div><div></div></div>`; return; }
   const flight = t.kind === "flight";
-  const cells = [];
-  const dep = l.dep_act || l.dep_est;
-  cells.push(`<div><b>${dep ? fTime(dep, t.dep_tz) : "—"}</b><span>${l.dep_act ? "Left" : "Departs"} · sched ${fTime(l.dep_sched || t.sched_dep, t.dep_tz)}</span></div>`);
-  const arr = l.arr_act || l.arr_est;
-  if (arr || l.arr_sched) cells.push(`<div><b>${arr ? fTime(arr, t.arr_tz) : "—"}</b><span>${l.arr_act ? "Arrived" : "Arrives"}${l.arr_sched ? " · sched " + fTime(l.arr_sched, t.arr_tz) : ""}</span></div>`);
+  const st = liveStatus(l, t.kind) || { tone: "neutral", text: l.status || "No live data yet" };
   const spot = flight ? l.gate : l.platform;
-  cells.push(`<div><b>${esc(spot || "—")}</b><span>${flight ? "Gate" : "Platform"}${l.platform_changed ? " (changed)" : ""}</span></div>`);
+  const dep = l.dep_act || l.dep_est, arr = l.arr_act || l.arr_est;
+  const cells = [];
+  if (dep) cells.push(`<div><b>${fTime(dep, t.dep_tz)}</b><span>${l.dep_act ? "Left at" : "Expected to leave"}</span></div>`);
+  if (arr) cells.push(`<div><b>${fTime(arr, t.arr_tz)}</b><span>${l.arr_act ? "Arrived at" : "Expected to arrive"}</span></div>`);
   if (flight && l.terminal) cells.push(`<div><b>${esc(l.terminal)}</b><span>Terminal</span></div>`);
   if (flight && l.baggage) cells.push(`<div><b>${esc(l.baggage)}</b><span>Baggage belt</span></div>`);
-  el.innerHTML = `<div class="card"><h2><span class="pulse"></span> Live<span class="grow"></span><span class="small muted">${esc(l.source || "")} · ${l.fetched_at ? fTime(l.fetched_at) : ""}</span></h2>
-    <div class="trip-meta">${liveChips(l, t.kind)}</div>
-    <p style="margin:10px 0 0;font-weight:600">${esc(l.status || "")}</p>
-    ${l.found ? `<div class="live-grid">${cells.join("")}</div>` : ""}
-    ${l.reason ? `<p class="note">${esc(l.reason)}</p>` : ""}${l.error ? `<p class="err">${esc(l.error)}</p>` : ""}</div>`;
+  const SOURCE = { flightaware: "FlightAware", aerodatabox: "AeroDataBox", ldb: "National Rail", viaggiatreno: "ViaggiaTreno" };
+  const said = `Live${l.source ? ` from ${SOURCE[l.source] || l.source}` : ""}`;
+  const src = l.fetched_at ? `updated ${fTime(l.fetched_at)}` : "";
+  el.innerHTML = `<div class="status ${st.tone}" aria-live="polite">
+      <div class="s-main"><b>${esc(st.text)}</b><span><span class="pulse"></span>${esc(said)}${src ? `, ${esc(src)}` : ""}</span></div>
+      <div class="s-spot">${spot ? `<b>${esc(spot)}</b><span>${flight ? "Gate" : "Platform"}${l.platform_changed ? ", changed" : ""}</span>` : ""}</div>
+      ${cells.length ? `<div class="status-grid">${cells.join("")}</div>` : ""}</div>
+    ${l.reason ? `<p class="note">${esc(l.reason)}</p>` : ""}${l.error ? `<p class="err">${esc(l.error)}</p>` : ""}`;
 }
 
 function periodTxt(p) {
@@ -493,7 +590,7 @@ function panelBody(p, main) {
   if (main) {
     html += `<div class="punct"><div class="big-num">${Math.round(p.on_time_pct)}<small>%</small></div><div>
       <div class="punct-lines">${p.estimated ? "about " : ""}on time (within ${p.on_time_limit} min of the ${esc(p.basis)} time)<br>
-      based on <b>${p.n}</b> ${unit}${p.period_from ? " · " + esc(periodTxt(p)) : ""}</div></div></div>`;
+      based on <b>${p.n}</b> ${unit}${p.period_from ? ", " + esc(periodTxt(p)) : ""}</div></div></div>`;
   }
   if (p.within) {
     html += `<div class="pct-row">${Object.entries(p.within).map(([k, v]) => `<div><b>${v == null ? "—" : Math.round(v) + "%"}</b><span>within ${esc(k)} min</span></div>`).join("")}</div>`;
@@ -516,68 +613,91 @@ function panelBody(p, main) {
       const d = Math.max(0, r.delay || 0), h = Math.max(8, Math.round((d / max) * 100));
       const cls = d > 30 ? "vlate" : d > p.on_time_limit ? "late" : "";
       return `<div class="r ${cls}" style="height:${h}%" title="${esc(r.date)} ${esc(delayTxt(r.delay))}"></div>`;
-    }).join("")}</div><div class="runs-cap"><span>${esc(runs[0].date || "")}</span><span>recent runs · taller = later</span><span>${esc(runs[runs.length - 1].date || "")}</span></div>`;
+    }).join("")}</div><div class="runs-cap"><span>${esc(runs[0].date || "")}</span><span>Recent runs, taller is later</span><span>${esc(runs[runs.length - 1].date || "")}</span></div>`;
   }
   if (p.percentiles && p.percentiles.length && !main) {
     const pick = p.percentiles.filter((x) => [50, 75, 90].includes(x.p));
-    html += `<p class="note">${pick.map((x) => `P${x.p}: ${esc(delayTxt(x.min))}`).join(" · ")}</p>`;
+    html += `<p class="note">${pick.map((x) => `P${x.p}: ${esc(delayTxt(x.min))}`).join(", ")}</p>`;
   }
-  html += `<div class="src">${esc(p.label)}${p.estimated ? " · estimated from percentiles" : ""}</div>`;
+  html += `<div class="src">${esc(p.label)}${p.estimated ? ", estimated from percentiles" : ""}</div>`;
   return html;
 }
 
 function renderPunct(st) {
   const el = $("#c-punct");
   const p = st.primary, v = st.verdict;
-  let html = `<h2>${ic("clock")} How often is it late?<span class="grow"></span>${v ? `<span class="chip ${esc(v.tone)}">${esc(v.label)}</span>` : ""}</h2>`;
-  if (!p) html += `<p class="muted">No delay data yet.</p>`;
-  else html += panelBody(p, true);
+  let html = p ? panelBody(p, true) : `<p class="muted" style="margin:0">No delay data yet.</p>`;
   const others = st.panels.filter((x) => x !== p && !(p && x.label === p.label && x.basis === p.basis));
   if (others.length) {
     html += `<details class="more"><summary>More data (${others.length})</summary>${others.map((o) => `<div class="panel-mini">
-      <div class="punct-lines"><b>${o.on_time_pct == null ? "—" : Math.round(o.on_time_pct) + "%"}</b> on time (${esc(o.basis)}, ≤${o.on_time_limit} min) · ${o.n || 0} ${o.source === "aerodatabox" ? "flights" : "runs"}</div>
+      <div class="punct-lines"><b>${o.on_time_pct == null ? "–" : Math.round(o.on_time_pct) + "%"}</b> on time (${esc(o.basis)}, within ${o.on_time_limit} min), ${o.n || 0} ${o.source === "aerodatabox" ? "flights" : "runs"}</div>
       ${panelBody(o, false)}</div>`).join("")}</details>`;
   }
   html += (st.notes || []).map((n) => `<p class="note">${esc(n)}</p>`).join("") + (st.errors || []).map((e) => `<p class="err">${esc(e)}</p>`).join("");
-  el.innerHTML = html;
+  el.innerHTML = `<h2>How punctual it is<span class="grow"></span>${v ? `<span class="chip ${esc(v.tone)}">${esc(v.label)}</span>` : ""}</h2><div class="panel">${html}</div>`;
 }
 
+/* Line colours as on the Tube map; other services get a neutral badge with their mode icon. */
+const LINE = {
+  bakerloo: "#B36305", central: "#E32017", circle: "#FFD300", district: "#00782A", "hammersmith & city": "#F3A9BB",
+  jubilee: "#A0A5A9", metropolitan: "#9B0056", northern: "#000000", piccadilly: "#003688", victoria: "#0098D4",
+  "waterloo & city": "#95CDBA", elizabeth: "#6950A1", dlr: "#00A4A7",
+};
+const DARK_TEXT = new Set(["circle", "hammersmith & city", "jubilee", "waterloo & city"]);
+function linePill(mode, line, minutes) {
+  if (mode === "walk") return `<span class="lp walk">${ic("walk")}${minutes ? `${minutes} min` : ""}</span>`;
+  const key = String(line || "").toLowerCase().replace(/\s+line$/, "").replace(" and ", " & ").trim();
+  const bg = LINE[key];
+  const style = bg ? ` style="background:${bg};color:${DARK_TEXT.has(key) ? "#121a33" : "#fff"}"` : "";
+  return `<span class="lp"${style}>${ic(MODE_ICON[mode] || "pin")}${esc(line || mode)}</span>`;
+}
+const SEP = `<span class="leg-sep" aria-hidden="true">›</span>`;
 function legChips(o) {
   const legs = (o.legs || []).filter((l) => l.mode !== "walk" || l.minutes >= 3);
-  return legs.map((l) => l.mode === "walk"
-    ? `<span class="leg walk">${ic("walk")}${l.minutes}′</span>`
-    : `<span class="leg">${ic(MODE_ICON[l.mode] || "pin")}${esc(l.line || l.mode)}</span>`).join(`<span class="leg-sep">›</span>`);
+  return legs.map((l) => linePill(l.mode, l.line, l.minutes)).join(SEP);
 }
 function geoLink(lat, lon, label) { return `geo:${lat},${lon}?q=${lat},${lon}(${encodeURIComponent(label || "Destination")})`; }
 
+/* The yellow block: when to leave, and the lines that get you there. */
+function renderLeave(d, t) {
+  const el = $("#c-leave");
+  const leave = d.leave;
+  if (!el) return;
+  if (!leave || !leave.at || t.state === "past") { el.innerHTML = ""; return; }
+  const late = new Date(leave.at) < new Date() && new Date(t.sched_dep) > new Date();
+  const legs = (leave.legs && leave.legs.length) ? leave.legs
+    : String(leave.summary || "").split(" + ").filter((x) => x && x !== "Walk")
+      .map((x) => ({ mode: LINE[x.toLowerCase().replace(/\s+line$/, "")] ? "subway" : "rail", line: x }));
+  el.innerHTML = `<div class="leave${late ? " late" : ""}">
+    <div class="l-row"><div><span class="l-lab">${late ? "Should have left" : "Leave"} ${esc(leave.from)} by</span><b class="l-time">${fTime(leave.at)}</b></div>
+      <div class="l-dur">${esc(dur(leave.minutes))}</div></div>
+    ${legs.length ? `<div class="legs">${legs.map((l) => linePill(l.mode, l.line)).join(SEP)}</div>` : ""}
+    <div class="l-sub">Gets you there ${leave.buffer_min} min before departure${leave.estimated ? " (estimate)" : ""}.</div></div>`;
+}
+
 function renderRoutes(d, t) {
+  renderLeave(d, t);
   const el = $("#c-routes");
   const on = d.onward;
-  let html = `<h2>${ic("home")} Getting there &amp; onward</h2>`;
-  const leave = d.leave;
-  if (leave && leave.at && t.state !== "past") {
-    const late = new Date(leave.at) < new Date() && new Date(t.sched_dep) > new Date();
-    html += `<div class="opt"><div class="opt-top"><b>${late ? "Should have left" : "Leave"} ${esc(leave.from)} by ${fTime(leave.at)}</b><span class="muted">${esc(dur(leave.minutes))}</span></div>
-      <div class="small muted">${esc(leave.summary || "")} · arriving ${leave.buffer_min} min before departure${leave.estimated ? " (estimate)" : ""}</div></div>`;
-  }
-  if (on.note) html += `<p class="note">${esc(on.note)}</p>`;
-  if ((on.routes || []).length) html += `<p class="small muted" style="margin:6px 0 0">From ${esc(on.from)}${on.when ? ` · leaving around ${fTime(on.when, t.arr_tz)}` : ""}</p>`;
+  let body = "";
+  if (on.note) body += `<div class="panel"><p class="note" style="margin:0">${esc(on.note)}</p></div>`;
   for (const r of on.routes || []) {
-    const icon = r.kind === "home" ? "home" : r.kind === "stay" ? "pin" : "map";
-    html += `<div class="route-target"><h3>${ic(icon, "sm")} ${esc(r.label)}<span class="small muted">· ${esc(r.km)} km</span></h3>`;
-    if (r.error && !(r.options || []).length) html += `<p class="note">${esc(r.error)}</p>`;
+    let h = `<h3>${esc(r.label)}<span class="km">${esc(r.km)} km</span></h3>`;
+    if (r.error && !(r.options || []).length) h += `<p class="note">${esc(r.error)}</p>`;
     for (const o of (r.options || []).slice(0, 3)) {
-      html += `<div class="opt"><div class="opt-top"><b>${esc(dur(o.minutes))}</b><span>${o.start ? fTime(o.start, t.arr_tz) + " → " + fTime(o.end, t.arr_tz) : ""}</span>
-        <span class="muted">${o.transfers ? o.transfers + (o.transfers === 1 ? " change" : " changes") : "direct"}${o.fare ? ` · £${o.fare.toFixed(2)}` : ""}</span></div>
-        <div class="legs">${legChips(o)}</div></div>`;
+      const changes = o.transfers ? `${o.transfers} ${o.transfers === 1 ? "change" : "changes"}` : "Direct";
+      h += `<div class="opt"><div class="opt-top"><b>${esc(dur(o.minutes))}</b><span class="when">${o.start ? `${fTime(o.start, t.arr_tz)}–${fTime(o.end, t.arr_tz)}` : ""}</span>
+        <span class="muted">${changes}${o.fare ? `, £${o.fare.toFixed(2)}` : ""}</span></div><div class="legs">${legChips(o)}</div></div>`;
     }
-    html += `<a class="btn text" href="${esc(geoLink(r.lat, r.lon, r.label))}">${ic("map", "sm")} Open in maps</a></div>`;
+    h += `<a class="btn text" href="${esc(geoLink(r.lat, r.lon, r.label))}">${ic("map", "sm")} Open in maps</a>`;
+    body += `<div class="panel route-target">${h}</div>`;
   }
+  const lead = (on.routes || []).length ? `<p class="small muted" style="margin:-4px 4px 10px">From ${esc(on.from)}${on.when ? `, leaving around ${fTime(on.when, t.arr_tz)}` : ""}</p>` : "";
   const attr = [];
   if ((on.routes || []).some((r) => r.provider === "tfl")) attr.push("Powered by TfL Open Data");
   if ((on.routes || []).some((r) => r.provider === "transitous")) attr.push(`Routing by <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous and its data sources</a>, © OpenStreetMap contributors`);
-  if (attr.length) html += `<div class="attrib">${attr.join(" · ")}</div>`;
-  el.innerHTML = html;
+  el.innerHTML = `<h2>${onwardTitle(t)}</h2>${lead}${body || `<div class="panel"><p class="muted" style="margin:0">No routes yet.</p></div>`}
+    ${attr.length ? `<p class="attrib">${attr.join(". ")}.</p>` : ""}`;
 }
 
 const REM_LABEL = { night_before: "Pack & passport", checkin: "Online check-in", leave: "Time to leave", departing_soon: "Departing soon", custom: "Reminder" };
@@ -587,17 +707,17 @@ function renderReminders(t) {
   const rows = (t.reminders || []).map((r) => {
     const status = r.status === "sent" ? "sent ✓" : r.status === "skipped" ? "skipped" : r.status === "failed" ? "failed" : "";
     return `<li><span class="muted">${ic("bell", "sm")}</span><div class="grow"><div class="t1">${esc(r.auto ? remLabel(r, t) : r.title)}</div>
-      <div class="t2">${esc(fDayTime(r.due, t.dep_tz))}${status ? " · " + status : ""}${r.auto ? " · " + esc(r.title) : ""}</div></div>
+      <div class="t2">${esc(fDayTime(r.due, t.dep_tz))}${status ? ", " + status : ""}${r.auto ? ". " + esc(r.title) : ""}</div></div>
       ${r.status === "pending" ? `<label class="switch"><input type="checkbox" data-rem="${r.id}" ${r.enabled ? "checked" : ""}><span></span></label>` : ""}
       ${!r.auto ? `<button class="icon-btn" data-del-rem="${r.id}" aria-label="Delete">${ic("delete", "sm")}</button>` : ""}</li>`;
   }).join("");
-  el.innerHTML = `<h2>${ic("bell")} Reminders</h2>${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted">None scheduled.</p>`}
+  el.innerHTML = `<h2>Reminders</h2><div class="panel">${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted" style="margin:0">None scheduled.</p>`}
     <hr class="soft"><label class="f">Add a reminder<input class="in" id="r-text" placeholder="Don't forget your passport" maxlength="200"></label>
     <div class="row"><label class="f">When<select class="in" id="r-when">
       <option value="-180">3 h before</option><option value="-1440">1 day before</option><option value="-4320">3 days before</option>
       <option value="-10080">1 week before</option><option value="custom">At a time…</option></select></label>
       <label class="f" id="r-at-wrap" hidden>Time (${esc(tzAbbr(t.sched_dep, t.dep_tz))})<input class="in" type="datetime-local" id="r-at"></label></div>
-    <div class="actions"><button class="btn tonal" id="r-add">${ic("add")} Add</button></div>`;
+    <div class="actions"><button class="btn tonal" id="r-add">${ic("add")} Add reminder</button></div></div>`;
   $("#r-when").addEventListener("change", () => { $("#r-at-wrap").hidden = $("#r-when").value !== "custom"; });
   $$("[data-rem]", el).forEach((cb) => cb.addEventListener("change", async () => {
     try { await api(`/reminders/${cb.dataset.rem}`, { method: "PUT", body: { enabled: cb.checked } }); toast(cb.checked ? "Reminder on" : "Reminder off"); }
@@ -622,11 +742,11 @@ function renderReminders(t) {
 function renderChecklist(t) {
   const el = $("#c-check");
   const items = t.checklist || [];
-  el.innerHTML = `<h2>${ic("luggage")} Packing list<span class="grow"></span><span class="small muted">${items.filter((i) => i.done).length}/${items.length}</span></h2>
-    <ul class="list">${items.map((it, i) => `<li class="${it.done ? "done" : ""}"><button class="check ${it.done ? "on" : ""}" data-ci="${i}" aria-label="Packed">${it.done ? ic("check") : ""}</button>
+  el.innerHTML = `<h2>Packing list<span class="grow"></span><span class="small muted">${items.filter((i) => i.done).length} of ${items.length} packed</span></h2>
+    <div class="panel"><ul class="list">${items.map((it, i) => `<li class="${it.done ? "done" : ""}"><button class="check ${it.done ? "on" : ""}" data-ci="${i}" aria-label="Packed">${it.done ? ic("check") : ""}</button>
       <div class="grow t1">${esc(it.text)}</div><button class="icon-btn" data-cd="${i}" aria-label="Remove">${ic("delete", "sm")}</button></li>`).join("")}</ul>
     <div class="row" style="grid-template-columns:1fr auto;align-items:end"><input class="in" id="c-new" placeholder="Add item" maxlength="60"><button class="btn tonal" id="c-add">${ic("add")}</button></div>
-    <p class="note">Unpacked items go into the night-before and time-to-leave pushes.</p>`;
+    <p class="note">Unpacked items go into the night-before and time-to-leave pushes.</p></div>`;
   const save = async () => {
     try { const nt = await api(`/trips/${t.id}`, { method: "PUT", body: { checklist: t.checklist } }); t.checklist = nt.checklist; renderChecklist(t); }
     catch (e) { toast(e.message); }
@@ -643,7 +763,7 @@ function renderDetails(t) {
   const lp = localParts(t.sched_dep, t.dep_tz || homeTz());
   const la = t.sched_arr ? localParts(t.sched_arr, t.arr_tz || homeTz()).time : "";
   const liveOn = !(t.options && t.options.live_alerts === false);
-  el.innerHTML = `<h2>${ic("pin")} Details</h2>
+  el.innerHTML = `<h2>Trip details</h2><div class="panel">
     <div class="row"><label class="f">Booking ref<input class="in" id="d-ref" value="${esc(t.booking_ref || "")}" autocapitalize="characters"></label>
     <label class="f">Seat<input class="in" id="d-seat" value="${esc(t.seat || "")}" autocapitalize="characters"></label></div>
     <label class="f">Staying at<div class="typeahead"><input class="in" id="d-stay" value="${esc(t.stay_name || "")}" placeholder="Hotel or address" autocomplete="off"></div></label>
@@ -653,7 +773,7 @@ function renderDetails(t) {
       <label class="f">Arrives<input class="in" type="time" id="d-at" value="${la}"></label></div>
     <ul class="list" style="margin-top:8px"><li><div class="grow"><div class="t1">Live alerts on travel day</div><div class="t2">Delays, ${t.kind === "flight" ? "gate" : "platform"}, cancellation, arrival</div></div>
       <label class="switch"><input type="checkbox" id="d-live" ${liveOn ? "checked" : ""}><span></span></label></li></ul>
-    <div class="actions"><button class="btn danger" id="d-del">${ic("delete", "sm")} Delete</button><button class="btn" id="d-save">Save</button></div>`;
+    <div class="actions"><button class="btn danger" id="d-del">${ic("delete", "sm")} Delete trip</button><button class="btn" id="d-save">Save changes</button></div></div>`;
   const stay = $("#d-stay");
   typeahead(stay, placeFetch, placeRender, (p) => { stay.value = p.name; stay.dataset.lat = p.lat; stay.dataset.lon = p.lon; });
   $("#d-live").addEventListener("change", async (e) => {
@@ -667,7 +787,7 @@ function renderDetails(t) {
     if ($("#d-date").value !== lp.date) body.date = $("#d-date").value;
     if ($("#d-dt").value && $("#d-dt").value !== lp.time) body.dep_time = $("#d-dt").value;
     if ($("#d-at").value && $("#d-at").value !== la) body.arr_time = $("#d-at").value;
-    try { await api(`/trips/${t.id}`, { method: "PUT", body }); toast("Saved"); viewTrip(t.id); } catch (e) { toast(e.message); }
+    try { await api(`/trips/${t.id}`, { method: "PUT", body }); toast("Changes saved"); viewTrip(t.id); } catch (e) { toast(e.message); }
   });
   let armed = false;
   $("#d-del").addEventListener("click", async (e) => {
@@ -740,13 +860,15 @@ async function viewSettings() {
       <p class="note">Keys live in the .env file on the Pi, never in the app.</p></div>
 
     <div class="card"><h2>${ic("luggage")} Your data</h2>
-      <p class="muted" style="margin-top:0">Everything is stored in one SQLite file on your server. Nothing is shared; providers only see flight numbers, station codes and rounded coordinates.</p>
+      <p class="muted" style="margin-top:0">Everything is stored in one SQLite file on your server. Nothing is shared; providers only see flight numbers, station codes and rounded coordinates.
+      Destination photos are fetched by your Pi from Wikimedia Commons using only the place name, and kept on the Pi.</p>
       <div class="actions"><button class="btn tonal" id="e-export">Export JSON</button><button class="btn danger" id="e-wipe">Delete everything</button></div></div>
 
     <div class="card"><h2>${ic("clock")} About</h2>
       <p class="small muted" style="margin-top:0">Puntuale ${esc(c.version)} · MIT licence. Rail data: National Rail Enquiries (Darwin/HSP, OGL). Journey planning powered by TfL Open Data and
       <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous</a> (© OpenStreetMap contributors). Airports: mwgg/Airports (MIT). GB stations: davwheat/uk-railway-stations (ODbL).
-      Flight data: FlightAware, AeroDataBox. Italian trains: ViaggiaTreno (unofficial).</p>
+      Flight data: FlightAware, AeroDataBox. Italian trains: ViaggiaTreno (unofficial). Destination photos: Wikimedia Commons contributors, credited on each trip.
+      Typeface: Barlow by Jeremy Tribby (SIL Open Font License).</p>
       ${window.PuntualeApp ? `<div class="actions"><button class="btn tonal" id="a-server">Change server address</button></div>` : ""}</div>`;
 
   // places
@@ -796,7 +918,10 @@ async function viewSettings() {
 /* ---------------------------------------------------------------- router & boot */
 function route() {
   clearTimers();
+  if (state.onScroll) { window.removeEventListener("scroll", state.onScroll); state.onScroll = null; }
+  document.body.classList.remove("scrolled");
   window.scrollTo(0, 0);
+  document.title = "Puntuale";
   const h = location.hash || "#/";
   const m = h.match(/^#\/trip\/(\d+)/);
   if (m) return viewTrip(+m[1]);

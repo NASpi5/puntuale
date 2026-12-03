@@ -1,7 +1,9 @@
 // Offline shell + last-known trip data, so your trips still open at the gate with no signal.
-const SHELL = "puntuale-shell-v1";
+const SHELL = "puntuale-shell-v2";
 const DATA = "puntuale-data-v1";
-const ASSETS = ["/", "/styles.css", "/app.js", "/theme.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png"];
+const ASSETS = ["/", "/styles.css", "/app.js", "/theme.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png",
+  "/fonts/barlow-latin-400-normal.woff2", "/fonts/barlow-latin-500-normal.woff2", "/fonts/barlow-latin-600-normal.woff2",
+  "/fonts/barlow-condensed-latin-600-normal.woff2", "/fonts/barlow-condensed-latin-700-normal.woff2"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -15,8 +17,16 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
+  if (url.pathname.startsWith("/api/photos/")) {
+    // Destination photos never change: keep them, so the trip opens with its picture at the gate.
+    e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request).then((resp) => {
+      if (resp.ok) { const copy = resp.clone(); caches.open(DATA).then((c) => c.put(e.request, copy)); }
+      return resp;
+    })));
+    return;
+  }
   if (url.pathname.startsWith("/api/")) {
-    const cacheable = /^\/api\/(trips(\/\d+(\/(stats|routes))?)?|config|settings)$/.test(url.pathname) && !url.search.includes("refresh");
+    const cacheable = /^\/api\/(trips(\/\d+(\/(stats|routes|photo))?)?|config|settings)$/.test(url.pathname) && !url.search.includes("refresh");
     if (!cacheable) return;
     e.respondWith(fetch(e.request).then((resp) => {
       if (resp.ok) { const copy = resp.clone(); caches.open(DATA).then((c) => c.put(e.request, copy)); }

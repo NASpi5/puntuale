@@ -130,7 +130,7 @@ def panel_from_contract(entry: dict, basis: str, limit: float = 15.0) -> dict:
     pmap = dict(pct)
     return {
         "source": PROVIDER,
-        "label": "AeroDataBox · long-run",
+        "label": "AeroDataBox, long-run",
         "basis": basis,
         "n": entry.get("numConsideredFlights"),
         "period_from": entry.get("fromUtc"), "period_to": entry.get("toUtc"),

@@ -66,6 +66,9 @@ HSP_URL = rdm_base(env("HSP_URL", "https://api1.raildata.org.uk/1010-historical-
 LDB_API_KEY = env("LDB_API_KEY")
 LDB_URL = rdm_base(env("LDB_URL", "https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120"))
 
+# Destination photos on the trip cards, fetched by the Pi from Wikimedia Commons (place names only).
+DESTINATION_PHOTOS = env("DESTINATION_PHOTOS", "1") not in ("0", "false", "no", "off")
+
 # Trenitalia ViaggiaTreno (unofficial, no key)
 VIAGGIATRENO_URL = env("VIAGGIATRENO_URL", "https://www.viaggiatreno.it/infomobilita/resteasy/viaggiatreno").rstrip("/")
 ITALIAN_TRAINS_ENABLED = env("ITALIAN_TRAINS_ENABLED", "1") == "1"

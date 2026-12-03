@@ -172,6 +172,7 @@ async def compute_leave(trip: dict) -> dict | None:
     legs = [l for l in best.get("legs") or [] if l.get("mode") != "walk"]
     summary = " + ".join(dict.fromkeys((l.get("line") or l.get("mode") or "").strip() for l in legs if l)) or "Walk"
     leave = {"at": best.get("start"), "minutes": best.get("minutes"), "summary": summary, "from": g["from"],
+             "legs": [{"mode": l.get("mode"), "line": l.get("line")} for l in legs],
              "provider": g.get("provider"), "buffer_min": buffer, "estimated": bool(best.get("estimated")),
              "computed_at": iso(now_utc()), "for_date": trip.get("local_date")}
     trip["options"] = db.merge_options(trip["id"], {"leave": leave})

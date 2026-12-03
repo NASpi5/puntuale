@@ -81,7 +81,8 @@ async def geocode(text: str, near: tuple[float, float] | None = None, place_type
     for m in resp.json() or []:
         areas = [a.get("name") for a in (m.get("areas") or []) if a.get("name")]
         out.append({"name": m.get("name"), "lat": m.get("lat"), "lon": m.get("lon"), "type": m.get("type"),
-                    "country": m.get("country"), "area": ", ".join(areas[:2])})
+                    "country": m.get("country"), "area": ", ".join(areas[:2]), "id": m.get("id"),
+                    "modes": [str(x).upper() for x in (m.get("modes") or [])]})
     return out
 
 

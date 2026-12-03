@@ -141,7 +141,7 @@ async def _flight_panels(trip, key, refresh, panels, errors, notes, today):
                 errors.append(f"FlightAware: {exc.message}")
     obs = db.observations("flight", key, dep_code=trip.get("dep_code"),
                           since_date=(today - timedelta(days=90)).isoformat())
-    p = panel_from_observations(obs, FLIGHT_LIMIT, "Recent runs · FlightAware", "flightaware")
+    p = panel_from_observations(obs, FLIGHT_LIMIT, "Recent runs, FlightAware", "flightaware")
     if p:
         panels.append(p)
     elif flightaware.configured():
@@ -192,7 +192,7 @@ async def _uk_rail_panels(trip, key, refresh, panels, errors, notes, today):
                 metrics = db.cache_get(ck)
         panel = hsp.metrics_panel(hsp.matching_services(metrics or {}, hhmm))
         if panel:
-            panel["label"] = f"National Rail HSP · last {span} days ({dtype.lower()}s)"
+            panel["label"] = f"National Rail HSP, last {span} days ({dtype.lower()}s)"
             panels.append(panel)
             missing = [r for r in panel.get("rids") or []
                        if not db.row("SELECT 1 FROM observations WHERE source='hsp' AND source_id=?", (str(r),))]
@@ -203,7 +203,7 @@ async def _uk_rail_panels(trip, key, refresh, panels, errors, notes, today):
             notes.append("HSP found no service at exactly this time between these stations. "
                          "Check the departure time and stations.")
     obs = db.observations("uk_rail", key, since_date=(today - timedelta(days=120)).isoformat())
-    p = panel_from_observations(obs, TRAIN_LIMIT, "Per-run detail · HSP", "hsp")
+    p = panel_from_observations(obs, TRAIN_LIMIT, "Per-run detail, HSP", "hsp")
     if p:
         panels.append(p)
 

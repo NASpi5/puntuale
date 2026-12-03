@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, db, live, lookup, refdata, reminders, routing, scheduler, stats
+from . import config, db, live, lookup, photos, refdata, reminders, routing, scheduler, stats
 from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, tfl, transitous, viaggiatreno
 from .providers.http import ProviderError, aclose, request
 from .util import iso, local_to_utc, now_utc, parse_dt, tz
@@ -25,6 +25,7 @@ log = logging.getLogger("puntuale")
 STATIC = Path(__file__).resolve().parent.parent / "static"
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("font/woff2", ".woff2")
 
 
 @asynccontextmanager
@@ -76,6 +77,7 @@ def health():
 def get_config():
     return {
         "version": config.VERSION, "home_tz": config.HOME_TZ, "public_url": config.PUBLIC_URL,
+        "photos": config.DESTINATION_PHOTOS,
         "providers": {
             "flightaware": {"configured": flightaware.configured(), "spend": flightaware.spend_this_month(),
                             "budget": config.FLIGHTAWARE_BUDGET_USD},
@@ -303,12 +305,32 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
     nxt = db.row("SELECT kind, title, due FROM reminders WHERE trip_id=? AND status='pending' AND enabled=1 "
                  "ORDER BY due LIMIT 1", (trip["id"],))
     out["next_reminder"] = nxt
+    out["photo"] = photos.cached_for_trip(trip)
     if full:
         out["reminders"] = db.rows("SELECT * FROM reminders WHERE trip_id=? ORDER BY due", (trip["id"],))
         for r in out["reminders"]:
             if r["auto"]:
                 r["title"] = reminders.render(r, trip)["title"]
     return out
+
+
+@app.get("/api/trips/{tid}/photo")
+async def trip_photo(tid: int):
+    trip = db.get_trip(tid)
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    try:
+        return {"photo": await asyncio.wait_for(photos.for_trip(trip), timeout=30)}
+    except asyncio.TimeoutError:
+        return {"photo": None}
+
+
+@app.get("/api/photos/{name}")
+def photo_file(name: str):
+    if not re.fullmatch(r"[a-z0-9-]{1,80}\.jpg", name) or not (photos.photo_dir() / name).is_file():
+        raise HTTPException(404, "No such photo")
+    return FileResponse(photos.photo_dir() / name, media_type="image/jpeg",
+                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 @app.get("/api/trips")
@@ -499,6 +521,7 @@ def wipe(body: Wipe):
         raise ValueError('Type DELETE to confirm.')
     for t in ("reminders", "live", "trips", "places", "observations", "cache", "settings", "usage"):
         db.execute(f"DELETE FROM {t}")
+    photos.wipe()  # they'd still say where you went
     return {"ok": True}
 
 

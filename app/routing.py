@@ -19,14 +19,15 @@ AIRPORT_WORDS = ("airport", "aeroporto", "aeroport", "aéroport", "aeropuerto", 
 async def airport_access(code: str | None, lat: float, lon: float) -> tuple[float, float]:
     """Where to route to or from an airport. Reference points sit on the airfield, often mid-runway, and
     walking routers start badly from there (Stansted's gave a 22-hour route), so use the airport's own
-    station or stop instead: found once with Transitous and kept. Falls back to the reference point."""
+    station or stop instead: found once with Transitous and kept. Falls back to the reference point.
+    Stops right on the reference point are skipped: those come from flight timetables, not the ground."""
     code = (code or "").strip().upper()
     if not code or not transitous.configured():
         return lat, lon
-    key = f"airport-access-{code}"
+    key = f"airport-access2-{code}"
     hit = db.cache_get(key, max_age_s=180 * 86400)
-    if hit:
-        return hit[0], hit[1]
+    if hit and not (hit.get("fallback") and db.cache_get(key, max_age_s=3 * 86400) is None):
+        return hit["lat"], hit["lon"]
     ap = refdata.airport(code) or {}
     near, named = [], []
     try:
@@ -34,8 +35,11 @@ async def airport_access(code: str | None, lat: float, lon: float) -> tuple[floa
             for s in await transitous.geocode(text, near=(lat, lon), place_type="STOP", limit=10):
                 if s.get("lat") is None or s.get("lon") is None:
                     continue
+                modes = set(s.get("modes") or [])
+                if modes and modes <= {"AIRPLANE", "AIR", "FLIGHT"}:
+                    continue
                 d = haversine_km(lat, lon, s["lat"], s["lon"])
-                if d > 6:
+                if d < 0.15 or d > 6:
                     continue
                 near.append((d, s))
                 if any(w in (s.get("name") or "").lower() for w in AIRPORT_WORDS):
@@ -46,12 +50,12 @@ async def airport_access(code: str | None, lat: float, lon: float) -> tuple[floa
         log.info("airport access lookup for %s failed: %s", code, exc.message)
         return lat, lon
     pool = named or [x for x in near if x[0] <= 2.5]
-    point = (lat, lon)
     if pool:
         pick = min(pool, key=lambda x: x[0])[1]
-        point = (pick["lat"], pick["lon"])
-    db.cache_put(key, list(point))
-    return point
+        db.cache_put(key, {"lat": pick["lat"], "lon": pick["lon"], "name": pick.get("name")})
+        return pick["lat"], pick["lon"]
+    db.cache_put(key, {"lat": lat, "lon": lon, "fallback": True})  # try again in a few days
+    return lat, lon
 
 
 def _bucket(dt: datetime) -> str:

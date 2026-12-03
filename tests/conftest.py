@@ -6,6 +6,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -191,6 +192,55 @@ class Mock:
                                           {"mode": "WALK", "duration": 20, "from": {"name": "x"}, "to": {"name": "y"}},
                                           {"mode": "WALK", "duration": 240, "from": {"name": "Bari Centrale"}, "to": {"name": "Centre"}}]}]}
 
+    # --- Wikimedia (destination photos) ----------------------------------
+    WIKI_FILES = {"Q1214": "Bari lungomare.jpg", "Q84": "London skyline.jpg", "Q8977": "Stansted terminal.jpg"}
+
+    def wiki_summary(self, lang, title):
+        if title == "Bari":
+            return {"type": "standard", "title": "Bari", "lang": lang, "coordinates": {"lat": 41.125, "lon": 16.866},
+                    "wikibase_item": "Q1214",
+                    "originalimage": {"source": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Bari_collage.jpg"}}
+        if title == "London":
+            return {"type": "standard", "title": "London", "lang": lang, "coordinates": {"lat": 51.507, "lon": -0.1275},
+                    "wikibase_item": "Q84"}
+        return None
+
+    def wiki_geosearch(self):
+        return [({"pageid": 1, "title": "Stansted Airport railway station", "dist": 40.0}, "Railway station in Essex, England", "Q1"),
+                ({"pageid": 2, "title": "London Stansted Airport", "dist": 300.0}, "Airport in Essex, England", "Q8977"),
+                ({"pageid": 3, "title": "Takeley", "dist": 2100.0}, "Village in Essex, England", "Q2000")]
+
+    def wikimedia_image(self, url):
+        return b"\xff\xd8\xff\xe0" + b"\x00" * 64
+
+    def wikimedia(self, host, path, q):
+        if host.endswith(".wikipedia.org"):
+            m = re.match(r"^/api/rest_v1/page/summary/(.+)$", path)
+            if m:
+                s = self.wiki_summary(host.split(".")[0], unquote(m.group(1)).replace("_", " "))
+                return httpx.Response(200, json=s) if s else httpx.Response(404, json={"type": "not_found"})
+            if q.get("list") == "geosearch":
+                return httpx.Response(200, json={"query": {"geosearch": [h for h, _, _ in self.wiki_geosearch()]}})
+            if q.get("prop") == "description|pageprops":
+                return httpx.Response(200, json={"query": {"pages": [
+                    {"pageid": h["pageid"], "title": h["title"], "description": d, "pageprops": {"wikibase_item": qid}}
+                    for h, d, qid in self.wiki_geosearch()]}})
+        if host == "www.wikidata.org":
+            f = self.WIKI_FILES.get(q.get("entity"))
+            return httpx.Response(200, json={"claims": {"P18": [{"mainsnak": {"datavalue": {"value": f, "type": "string"}}}]} if f else {}})
+        if host == "commons.wikimedia.org":
+            name = q.get("titles", "").removeprefix("File:")
+            enc = quote(name.replace(" ", "_"))
+            return httpx.Response(200, json={"query": {"pages": [{"title": f"File:{name}", "imageinfo": [{
+                "thumburl": f"https://upload.wikimedia.org/wikipedia/commons/thumb/x/xy/{enc}/1280px-{enc}",
+                "descriptionurl": f"https://commons.wikimedia.org/wiki/File:{enc}", "mime": "image/jpeg",
+                "extmetadata": {"Artist": {"value": "<a href=\"//commons.wikimedia.org/wiki/User:Jane\">Jane Doe</a>"},
+                                "LicenseShortName": {"value": "CC BY-SA 4.0"},
+                                "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0"}}}]}]}})
+        if host == "upload.wikimedia.org":
+            return httpx.Response(200, content=self.wikimedia_image(path), headers={"Content-Type": "image/jpeg"})
+        return None
+
     # --- router ---------------------------------------------------------
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
@@ -233,6 +283,10 @@ class Mock:
             if path == "/api/v1/geocode":
                 return httpx.Response(200, json=[{"type": "PLACE", "name": "Bari", "id": "x", "lat": 41.1171, "lon": 16.8719,
                                                   "tokens": [], "areas": [{"name": "Puglia"}], "score": 1, "country": "IT"}])
+        if "wiki" in host:
+            res = self.wikimedia(host, path, request.url.params)
+            if res is not None:
+                return res
         if host == "ntfy.test":
             assert request.headers.get("Authorization") == "Bearer tk_test"
             self.ntfy.append(json.loads(request.content))
