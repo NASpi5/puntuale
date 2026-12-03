@@ -410,3 +410,12 @@ def test_export_download_and_app_click_links(client, mock, monkeypatch):
     assert "trips" in r.json()
     monkeypatch.setattr(config, "CLICK_URL", "puntuale://open")
     assert reminders.click_url(5) == "puntuale://open/#/trip/5"
+
+
+def test_transitous_leg_line_prefers_route_name_over_trip_code():
+    from app.providers.transitous import _leg_line
+    uk = {"displayName": "LE244900", "tripShortName": "LE244900", "routeShortName": "", "routeLongName": "Stansted Express"}
+    assert _leg_line(uk) == "Stansted Express"
+    it = {"displayName": "FR 9545", "tripShortName": "9545", "routeShortName": "FR", "routeLongName": "Frecciarossa"}
+    assert _leg_line(it) == "FR 9545"
+    assert _leg_line({"routeShortName": "Elizabeth line"}) == "Elizabeth line"

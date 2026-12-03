@@ -87,6 +87,11 @@ async def geocode(text: str, near: tuple[float, float] | None = None, place_type
 
 
 def _leg_line(lg: dict) -> str:
+    # UK rail feeds put an opaque trip code (e.g. "LE244900") in displayName and tripShortName, with the
+    # name people know ("Stansted Express") only in routeLongName: prefer that when displayName is just the code.
+    display, trip = lg.get("displayName"), lg.get("tripShortName")
+    if display and display == trip and not lg.get("routeShortName") and lg.get("routeLongName"):
+        return str(lg["routeLongName"])
     for k in ("displayName", "routeShortName", "tripShortName", "routeLongName"):
         if lg.get(k):
             return str(lg[k])
