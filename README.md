@@ -18,7 +18,7 @@ A private trip companion that runs on your own server and installs on your phone
 
 | What | Source | Cost | Key |
 |---|---|---|---|
-| Flight history (last ~10 days of real times) + live status | [FlightAware AeroAPI](https://www.flightaware.com/aeroapi/portal) Personal tier | First $5/month free; app caps itself at `FLIGHTAWARE_BUDGET_USD` | `FLIGHTAWARE_API_KEY` |
+| Flight history (last ~10 days of real times), live status, and the plane's position on the live map | [FlightAware AeroAPI](https://www.flightaware.com/aeroapi/portal) Personal tier | First $5/month free; a position costs $0.01 and is fetched at most every 3 minutes, only while the flight is in the air and its page is open; app caps itself at `FLIGHTAWARE_BUDGET_USD` | `FLIGHTAWARE_API_KEY` |
 | Flight long-run delay stats (median, percentiles), flight lookup by number + date | [AeroDataBox](https://aerodatabox.com/) via RapidAPI or API.Market | Free Basic plan: 400 units/month; app caps itself at `AERODATABOX_MAX_UNITS_PER_MONTH` | `AERODATABOX_API_KEY` |
 | UK rail history (up to a year per service) | National Rail HSP on the [Rail Data Marketplace](https://raildata.org.uk/) | Free | `HSP_API_KEY` |
 | UK rail live departures and platforms | Darwin Live Departure Board on the Rail Data Marketplace | Free | `LDB_API_KEY` |
@@ -145,4 +145,6 @@ GB stations: [davwheat/uk-railway-stations](https://github.com/davwheat/uk-railw
 derived `app/data/uk_stations.json` stays under the ODbL). Flight data: FlightAware, AeroDataBox.
 Icons adapted from Material Symbols (Apache 2.0). Typeface: [Barlow](https://github.com/jpt/barlow) by Jeremy Tribby
 (SIL Open Font License 1.1, see `static/fonts/`). Destination photos: Wikimedia Commons contributors, under the licence
-shown with each photo; they are downloaded at run time and never stored in this repository.
+shown with each photo; they are downloaded at run time and never stored in this repository. Map coastlines:
+[Natural Earth](https://www.naturalearthdata.com/) 1:50m land (public domain) via [world-atlas](https://github.com/topojson/world-atlas)
+(ISC), simplified by `tools/make_land.py`.

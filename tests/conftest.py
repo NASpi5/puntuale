@@ -247,6 +247,10 @@ class Mock:
         host, path = request.url.host, request.url.path
         if host == "aeroapi.flightaware.com":
             assert request.headers.get("x-apikey") == "fa-test"
+            if path.endswith("/position"):
+                return httpx.Response(200, json={"fa_flight_id": path.split("/")[-2], "last_position": {
+                    "latitude": 46.2, "longitude": 8.9, "altitude": 370, "groundspeed": 452, "heading": 138,
+                    "timestamp": "2026-12-03T10:00:00Z", "update_type": "A"}})
             return httpx.Response(200, json=self.fa_flights(path.rsplit("/", 1)[-1]))
         if host == "aerodatabox.p.rapidapi.com":
             assert request.headers.get("X-RapidAPI-Key") == "adb-test"

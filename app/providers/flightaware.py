@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from urllib.parse import quote
 
 from .. import config, db
 from ..util import iso, minutes_between, now_utc, parse_dt, tz
@@ -39,6 +40,26 @@ async def flights(ident: str, start=None, end=None, max_pages: int = 1) -> list[
     pages = max(1, int(data.get("num_pages") or 1))
     db.add_usage(PROVIDER, 1, COST_PER_PAGE * pages)
     return data.get("flights") or []
+
+
+POSITION_COST = 0.010  # per result set, from the AeroAPI price list
+
+
+async def position(fa_flight_id: str) -> dict | None:
+    """Where a flight is now: one /flights/{id}/position call. None if there's no position yet."""
+    if not configured():
+        raise NotConfigured(PROVIDER, "FLIGHTAWARE_API_KEY not set")
+    if spend_this_month() + POSITION_COST > config.FLIGHTAWARE_BUDGET_USD:
+        raise BudgetExceeded(PROVIDER, f"monthly budget ${config.FLIGHTAWARE_BUDGET_USD:.2f} reached")
+    resp = await request(PROVIDER, "GET", f"{config.FLIGHTAWARE_URL}/flights/{quote(fa_flight_id, safe='')}/position",
+                         headers={"x-apikey": config.FLIGHTAWARE_API_KEY}, retries=1)
+    db.add_usage(PROVIDER, 1, POSITION_COST)
+    lp = resp.json().get("last_position") or {}
+    if lp.get("latitude") is None or lp.get("longitude") is None:
+        return None
+    alt = lp.get("altitude")
+    return {"lat": lp["latitude"], "lon": lp["longitude"], "alt_ft": int(alt) * 100 if alt is not None else None,
+            "speed_kt": lp.get("groundspeed"), "heading": lp.get("heading"), "at": lp.get("timestamp")}
 
 
 def _first(f: dict, *keys):

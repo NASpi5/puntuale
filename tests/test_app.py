@@ -273,6 +273,57 @@ def test_airport_routes_use_the_airport_station(client, mock, monkeypatch):
     assert len(asked) == n  # looked up once, then kept
 
 
+def _airborne_flight(client):
+    from datetime import UTC, datetime, timedelta
+    from app import live
+    r = client.post("/api/trips", json={"kind": "flight", "date": future_day(0), "number": "FR8346", "dep": "STN", "arr": "BRI",
+                                        "dep_time": "06:25", "arr_time": "10:05"})
+    tid = r.json()["id"]
+    now = datetime.now(UTC)
+    live.store(tid, {"source": "flightaware", "found": True, "status": "En Route", "dep_act": (now - timedelta(minutes=50)).isoformat(),
+                     "arr_est": (now + timedelta(minutes=110)).isoformat(), "fa_id": "RYR8346-1796-airline-0001", "fa_ident": "RYR8346"})
+    return tid
+
+
+def test_flight_map_with_live_position(client, mock):
+    from app.providers import flightaware
+    tid = _airborne_flight(client)
+    before = flightaware.spend_this_month()
+    m = client.get(f"/api/trips/{tid}/map").json()
+    assert m["airborne"] and not m["estimated"] and m["position"]["alt_ft"] == 37000 and m["position"]["heading"] == 138
+    assert m["map"]["land"].startswith("M") and m["map"]["route"].startswith("M") and m["map"]["flown"]
+    x, y = m["map"]["plane"]
+    assert 0 <= x <= m["map"]["w"] and 0 <= y <= m["map"]["h"]
+    assert 0.3 < m["progress"] < 0.9
+    assert m["track_url"] == "https://www.flightaware.com/live/flight/id/RYR8346-1796-airline-0001"
+    assert round(flightaware.spend_this_month() - before, 3) == 0.01
+    n = len([c for c in mock.calls if c.url.path.endswith("/position")])
+    client.get(f"/api/trips/{tid}/map")
+    assert len([c for c in mock.calls if c.url.path.endswith("/position")]) == n  # kept for 3 minutes
+
+
+def test_flight_map_estimated_without_flightaware(client, mock, monkeypatch):
+    from app import config
+    tid = _airborne_flight(client)
+    monkeypatch.setattr(config, "FLIGHTAWARE_API_KEY", "")
+    m = client.get(f"/api/trips/{tid}/map").json()
+    assert m["estimated"] and m["map"]["plane"] and 0 < m["progress"] < 1
+    assert not any(c.url.path.endswith("/position") for c in mock.calls)
+
+
+def test_booking_legs_and_track_links(client, mock):
+    a = client.post("/api/trips", json={"kind": "flight", "date": future_day(10), "number": "FR8346", "dep": "STN", "arr": "BRI",
+                                        "dep_time": "06:25", "arr_time": "10:05", "booking_ref": "qx7 j2p"}).json()
+    b = client.post("/api/trips", json={"kind": "flight", "date": future_day(14), "number": "FR8347", "dep": "BRI", "arr": "STN",
+                                        "dep_time": "10:35", "arr_time": "12:20", "booking_ref": "QX7J2P"}).json()
+    c = client.post("/api/trips", json={"kind": "uk_rail", "date": future_day(3), "dep": "LST", "arr": "SSD", "dep_time": "04:40"}).json()
+    full = client.get(f"/api/trips/{a['id']}").json()
+    assert [l["id"] for l in full["booking_legs"]] == [b["id"]]
+    assert full["track_url"] == "https://www.flightaware.com/live/flight/RYR8346"
+    assert client.get(f"/api/trips/{c['id']}").json()["booking_legs"] == []
+    assert client.get(f"/api/trips/{c['id']}").json()["track_url"] == "https://traintimes.org.uk/live/lst"
+
+
 def test_destination_photo_from_commons(client, mock):
     r = client.post("/api/trips", json={"kind": "flight", "date": future_day(10), "number": "FR8346", "dep": "STN", "arr": "BRI",
                                         "dep_time": "06:25", "arr_time": "10:05"})

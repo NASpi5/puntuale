@@ -88,6 +88,7 @@ async def _poll_flight(trip: dict) -> dict:
             "dep_delay_now": best["dep_delay_now"], "arr_delay_now": best["arr_delay_now"],
             "gate": best["gate_dep"], "terminal": best["terminal_dep"],
             "arr_gate": best["gate_arr"], "arr_terminal": best["terminal_arr"], "baggage": best["baggage"],
+            "fa_id": best["source_id"], "fa_ident": ident,
         }
     if aerodatabox.configured():
         local_date = trip["local_date"]

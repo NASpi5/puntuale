@@ -98,9 +98,14 @@ main { max-width: 640px; margin: 0 auto; padding: 4px 14px 24px; }
   display: block; position: relative; margin: 10px 0 16px; border-radius: 22px; overflow: hidden;
   background: var(--surface); color: var(--ink); text-decoration: none; isolation: isolate;
   box-shadow: 0 18px 32px -22px rgba(10, 22, 70, .55), 0 1px 0 rgba(10, 22, 70, .06);
-  transition: transform .12s ease;
 }
-.postcard:active { transform: scale(.99); }
+.pc-link { display: block; color: inherit; text-decoration: none; }
+.pc-link:active .ph-wrap { filter: brightness(.96); }
+a.stub { color: inherit; text-decoration: none; }
+a.stub:active { background: var(--surface-2); }
+.stub + .stub { border-top: 2px dashed var(--line); }
+.stub-day { grid-column: 1 / -1; font-size: 13.5px; font-weight: 600; color: var(--muted); margin-bottom: -6px; }
+.stub.done { opacity: .5; }
 .ph-wrap { position: relative; aspect-ratio: 16 / 10; overflow: hidden; color: #fff; }
 .postcard.big .ph-wrap { aspect-ratio: 4 / 5; max-height: 62vh; width: 100%; }
 .poster-flight { background: var(--poster-flight); }
@@ -406,3 +411,52 @@ hr.soft { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .ph-wrap img.ph, .hero img.ph, .thumb img.ph { opacity: 1; }
 }
+
+/* folded sections: a heading with a one-line summary, open on tap */
+details.fold > summary { list-style: none; display: flex; align-items: center; gap: 12px; cursor: pointer; padding: 4px 4px 2px; }
+details.fold > summary::-webkit-details-marker { display: none; }
+.fold-h { flex: 1; min-width: 0; }
+.fold-h h2 { font: 700 24px/1.1 var(--display); margin: 0; }
+.fold-sum { display: block; font-size: 14.5px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fold-ic { width: 26px; height: 26px; color: var(--muted); transition: transform .15s ease; }
+details.fold[open] .fold-ic { transform: rotate(180deg); }
+details.fold[open] .fold-sum { display: none; }
+.fold-body { margin-top: 10px; }
+details.fold + details.fold { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+
+/* other legs on the same booking */
+.booking { background: var(--surface); border-radius: 18px; padding: 12px 16px 6px; margin: 0 0 12px; }
+.booking h3 { font: 600 15px var(--ui); color: var(--muted); margin: 0 0 4px; }
+.booking .leg { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--line); color: inherit; text-decoration: none; }
+.booking .leg:first-of-type { border-top: 0; }
+.booking .leg b { display: inline-flex; align-items: center; gap: 6px; font: 700 20px/1 var(--display); }
+.booking .leg b .ic { color: var(--muted); }
+.booking .leg span { font-size: 14px; color: var(--muted); }
+.booking .leg em { margin-left: auto; font-style: normal; font-size: 13px; font-weight: 600; color: var(--blue); }
+.booking a.leg span { color: var(--blue); }
+
+/* live box: not tracking yet */
+.live-off { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--surface); border-radius: 16px; padding: 12px 14px; margin: 0 0 12px; }
+.live-off > div { flex: 1; min-width: 160px; }
+.live-off b { display: block; font: 700 21px/1.1 var(--display); }
+.live-off span { font-size: 14px; color: var(--muted); }
+.live-links { display: flex; justify-content: flex-end; margin: -2px 0 12px; }
+.btn.trackbtn { min-height: 42px; padding: 9px 16px; font-size: 15px; }
+
+/* the flight on a map */
+:root { --map-sea: #b9cfe8; --map-land: #f3f1ea; --map-coast: #93abc9; }
+:root[data-theme="dark"] { --map-sea: #08102a; --map-land: #263156; --map-coast: #3a4878; }
+.mapcard { background: var(--surface); border-radius: 16px; overflow: hidden; margin: 0 0 12px; }
+.map { display: block; width: 100%; height: auto; }
+.map .sea { fill: var(--map-sea); }
+.map .land { fill: var(--map-land); stroke: var(--map-coast); stroke-width: .8; fill-rule: evenodd; }
+.map .route { fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-dasharray: 5 5; }
+.map .flown { fill: none; stroke: var(--blue); stroke-width: 3; stroke-linecap: round; }
+.map .port { fill: var(--surface); stroke: var(--ink); stroke-width: 2.2; }
+.map .port-l { font: 700 15px var(--display); fill: var(--ink); paint-order: stroke; stroke: var(--map-land); stroke-width: 3px; }
+.map .plane use { fill: var(--blue); stroke: var(--surface); stroke-width: 1.2px; }
+.map-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 1px; background: var(--line); border-top: 1px solid var(--line); }
+.map-stats div { background: var(--surface); padding: 9px 14px; }
+.map-stats b { display: block; font: 700 22px/1.1 var(--display); }
+.map-stats span { font-size: 13px; color: var(--muted); }
+.mapcard .src { margin: 0; padding: 8px 14px 11px; border-top: 1px solid var(--line); }

@@ -3,22 +3,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import mimetypes
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import booking, config, db, live, lookup, photos, refdata, reminders, routing, scheduler, stats
+from . import booking, config, db, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats
 from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, tfl, transitous, viaggiatreno
 from .providers.http import ProviderError, aclose, request
-from .util import iso, local_to_utc, now_utc, parse_dt, tz
+from .util import haversine_km, iso, local_to_utc, now_utc, parse_dt, tz
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("puntuale")
@@ -330,12 +332,74 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
                  "ORDER BY due LIMIT 1", (trip["id"],))
     out["next_reminder"] = nxt
     out["photo"] = photos.cached_for_trip(trip)
+    out["track_url"] = track_url(trip, out["live"])
     if full:
+        ref = booking_key(trip.get("booking_ref"))
+        out["booking_legs"] = [
+            {k: t.get(k) for k in ("id", "kind", "code", "dep_code", "arr_code", "dep_name", "arr_name", "arr_city",
+                                   "sched_dep", "dep_tz")}
+            for t in db.list_trips() if ref and t["id"] != trip["id"] and booking_key(t.get("booking_ref")) == ref]
         out["reminders"] = db.rows("SELECT * FROM reminders WHERE trip_id=? ORDER BY due", (trip["id"],))
         for r in out["reminders"]:
             if r["auto"]:
                 r["title"] = reminders.render(r, trip)["title"]
     return out
+
+
+def booking_key(ref: str | None) -> str:
+    return "".join((ref or "").split()).upper()
+
+
+def track_url(trip: dict, lv: dict | None) -> str | None:
+    """Where to follow the trip live outside the app: FlightAware for flights, a live board for UK trains."""
+    if trip["kind"] == "flight":
+        if lv and lv.get("fa_id"):
+            return f"https://www.flightaware.com/live/flight/id/{quote(lv['fa_id'], safe='')}"
+        ident = refdata.flightaware_ident(trip.get("code") or "", trip.get("airline_icao"))
+        return f"https://www.flightaware.com/live/flight/{quote(ident, safe='')}" if ident else None
+    if trip["kind"] == "uk_rail" and trip.get("dep_code"):
+        return f"https://traintimes.org.uk/live/{quote(trip['dep_code'].lower(), safe='')}"
+    return None
+
+
+@app.get("/api/trips/{tid}/map")
+async def trip_map(tid: int):
+    """The flight on a map: route, and the plane where FlightAware last saw it (or where the timetable puts it)."""
+    trip = db.get_trip(tid)
+    if not trip:
+        raise HTTPException(404, "Trip not found")
+    if trip["kind"] != "flight" or None in (trip.get("dep_lat"), trip.get("arr_lat")):
+        return {"map": None}
+    lv = live.get_cached(tid) or {}
+    origin, dest = (trip["dep_lat"], trip["dep_lon"]), (trip["arr_lat"], trip["arr_lon"])
+    airborne = bool(lv.get("dep_act")) and not lv.get("arr_act") and not lv.get("cancelled")
+    pos, estimated, error = None, False, None
+    if airborne and lv.get("fa_id") and flightaware.configured():
+        ck = f"fa-pos-{lv['fa_id']}"
+        pos = db.cache_get(ck, max_age_s=180)  # at most one $0.01 lookup every 3 minutes
+        if pos is None:
+            try:
+                pos = await flightaware.position(lv["fa_id"])
+                db.cache_put(ck, pos or {})
+            except ProviderError as exc:
+                error = exc.message
+        pos = pos or None
+    if airborne and not pos:
+        took_off = parse_dt(lv.get("dep_act"))
+        lands = parse_dt(lv.get("arr_est") or lv.get("arr_sched") or trip.get("sched_arr"))
+        if took_off and lands and lands > took_off:
+            frac = (now_utc() - took_off) / (lands - took_off)
+            lat, lon = livemap.along(origin, dest, max(0.0, min(0.97, frac)))
+            pos, estimated = {"lat": lat, "lon": lon}, True
+    plane = (pos["lat"], pos["lon"]) if pos else (dest if lv.get("arr_act") else None)
+    total = haversine_km(*origin, *dest) or 1
+    progress = 1.0 if lv.get("arr_act") else (min(1.0, haversine_km(*origin, *plane) / total) if pos else 0.0)
+    if pos and pos.get("heading") is None:
+        nxt = livemap.along(plane, dest, 0.05)
+        pos["heading"] = round(math.degrees(math.atan2(nxt[1] - plane[1], nxt[0] - plane[0])) % 360)
+    return {"map": livemap.render(origin, dest, plane), "airborne": airborne, "landed": bool(lv.get("arr_act")),
+            "position": pos, "estimated": estimated, "error": error, "progress": round(progress, 3),
+            "km_total": round(total), "track_url": track_url(trip, lv)}
 
 
 @app.get("/api/trips/{tid}/photo")

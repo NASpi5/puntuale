@@ -63,6 +63,14 @@ function until(iso) {
   const d = Math.round(h / 24);
   return d === 1 ? "tomorrow" : `in ${d} days`;
 }
+/* The yellow pill: a countdown, or what's happening once it's under way. */
+function whenLabel(t) {
+  const u = until(t.sched_dep), l = t.live || {};
+  if (u !== "departed") return cap(u);
+  if (l.arr_act) return "Arrived";
+  if (l.dep_act || t.state === "live") return t.kind === "flight" ? "In the air" : "On the way";
+  return "Departed";
+}
 function dur(min) {
   if (min == null) return "";
   min = Math.round(min);
@@ -212,25 +220,63 @@ async function fillPhotos(trips) {
 }
 
 /* ---------------------------------------------------------------- trips list */
-function postcard(t, big) {
+const bookingKey = (ref) => String(ref || "").replace(/\s+/g, "").toUpperCase();
+function km(a1, o1, a2, o2) {
+  const r = Math.PI / 180, x = Math.sin((a2 - a1) * r / 2) ** 2 + Math.cos(a1 * r) * Math.cos(a2 * r) * Math.sin((o2 - o1) * r / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(x));
+}
+/* Legs that share a booking reference travel together: one card, one stub per leg. */
+function groupTrips(trips) {
+  const groups = [], byRef = new Map();
+  for (const t of trips) {
+    const ref = bookingKey(t.booking_ref);
+    if (ref && byRef.has(ref)) { byRef.get(ref).legs.push(t); continue; }
+    const g = { ref, legs: [t] };
+    if (ref) byRef.set(ref, g);
+    groups.push(g);
+  }
+  for (const g of groups) {
+    g.legs.sort((a, b) => new Date(a.sched_dep) - new Date(b.sched_dep));
+    g.next = g.legs.find((t) => t.state !== "past") || g.legs[g.legs.length - 1];
+    g.past = g.legs.every((t) => t.state === "past");
+    // The destination is wherever the booking takes you farthest from where it starts.
+    const a = g.legs[0];
+    g.dest = a.dep_lat == null ? a : g.legs.reduce((best, t) => (t.arr_lat != null &&
+      km(a.dep_lat, a.dep_lon, t.arr_lat, t.arr_lon) > km(a.dep_lat, a.dep_lon, best.arr_lat ?? a.dep_lat, best.arr_lon ?? a.dep_lon) ? t : best), a);
+  }
+  return groups;
+}
+function groupDates(g) {
+  const first = g.legs[0], last = g.legs[g.legs.length - 1];
+  return g.legs.length === 1 ? fDayLong(first.sched_dep, first.dep_tz) : `${fDay(first.sched_dep, first.dep_tz)} to ${fDay(last.sched_dep, last.dep_tz)}`;
+}
+function stub(t, withDay) {
+  return `<a class="stub${t.state === "past" ? " done" : ""}" href="#/trip/${t.id}">
+      ${withDay ? `<div class="stub-day">${esc(fDayLong(t.sched_dep, t.dep_tz))}</div>` : ""}
+      <div><div class="t">${fTime(t.sched_dep, t.dep_tz)}</div><div class="c">${esc(endLabel(t, "dep"))}</div></div>
+      <div class="track">${ic(KIND[t.kind].icon)}<span>${esc(serviceLabel(t))}</span></div>
+      <div class="r"><div class="t">${t.sched_arr ? fTime(t.sched_arr, t.arr_tz) : "–"}</div><div class="c">${esc(endLabel(t, "arr"))}</div></div></a>`;
+}
+function postcard(g, big) {
+  const t = g.next, d = g.dest;
   const st = t.state === "live" ? liveStatus(t.live, t.kind) : null;
   const v = t.verdict;
   const right = st ? `<span class="pill ${st.tone}"><i></i>${esc(st.text)}</span>`
     : v && v.on_time_pct != null ? `<span class="pill ${esc(v.tone)}"><i></i>${Math.round(v.on_time_pct)}% on time</span>` : "";
-  return `<a class="postcard${big ? " big" : ""}" href="#/trip/${t.id}">
-    <div class="ph-wrap poster-${POSTER[t.kind]}" data-ph="${t.id}">${photoImg(t.photo)}${posterIcon(t)}
-      <div class="pc-top"><span class="pill yellow">${esc(cap(until(t.sched_dep)))}</span>${right}</div>
-      <div class="pc-city"><h2>${esc(destTitle(t))}</h2><p>${esc(fDayLong(t.sched_dep, t.dep_tz))}${destStation(t) ? `<br>${esc(destStation(t))}` : ""}</p></div>
-    </div>
-    <div class="stub">
-      <div><div class="t">${fTime(t.sched_dep, t.dep_tz)}</div><div class="c">${esc(endLabel(t, "dep"))}</div></div>
-      <div class="track">${ic(KIND[t.kind].icon)}<span>${esc(serviceLabel(t))}</span></div>
-      <div class="r"><div class="t">${t.sched_arr ? fTime(t.sched_arr, t.arr_tz) : "–"}</div><div class="c">${esc(endLabel(t, "arr"))}</div></div>
-    </div></a>`;
+  const many = g.legs.length > 1;
+  return `<article class="postcard${big ? " big" : ""}">
+    <a class="pc-link" href="#/trip/${t.id}" aria-label="${esc(destTitle(d))}, ${esc(groupDates(g))}">
+      <div class="ph-wrap poster-${POSTER[d.kind]}" data-ph="${d.id}">${photoImg(d.photo)}${posterIcon(d)}
+        <div class="pc-top"><span class="pill yellow">${esc(whenLabel(t))}</span>${right}</div>
+        <div class="pc-city"><h2>${esc(destTitle(d))}</h2><p>${esc(groupDates(g))}${!many && destStation(d) ? `<br>${esc(destStation(d))}` : ""}</p></div>
+      </div></a>
+    ${g.legs.map((x) => stub(x, many)).join("")}</article>`;
 }
-function pastRow(t) {
-  return `<a class="past" href="#/trip/${t.id}"><span class="thumb poster-${POSTER[t.kind]}" data-ph="${t.id}">${photoImg(t.photo)}${ic(KIND[t.kind].icon)}</span>
-    <span class="grow"><b>${esc(destTitle(t))}</b><span class="s">${esc(fDay(t.sched_dep, t.dep_tz))}, ${esc(serviceLabel(t))}</span></span></a>`;
+function pastRow(g) {
+  const d = g.dest, n = g.legs.length;
+  const what = n > 1 ? `${n} ${g.legs.every((x) => x.kind === "flight") ? "flights" : "legs"}` : serviceLabel(d);
+  return `<a class="past" href="#/trip/${g.legs[0].id}"><span class="thumb poster-${POSTER[d.kind]}" data-ph="${d.id}">${photoImg(d.photo)}${ic(KIND[d.kind].icon)}</span>
+    <span class="grow"><b>${esc(destTitle(d))}</b><span class="s">${esc(n > 1 ? groupDates(g) : fDay(d.sched_dep, d.dep_tz))}, ${esc(what)}</span></span></a>`;
 }
 
 async function viewTrips() {
@@ -241,8 +287,9 @@ async function viewTrips() {
   $("#fab").addEventListener("click", () => { location.hash = "#/add"; });
   let trips;
   try { trips = (await api("/trips")).trips; } catch (e) { $("main").innerHTML = errorCard(e); return; }
-  const up = trips.filter((t) => t.state !== "past");
-  const past = trips.filter((t) => t.state === "past").reverse();
+  const groups = groupTrips(trips);
+  const up = groups.filter((g) => !g.past).sort((a, b) => new Date(a.next.sched_dep) - new Date(b.next.sched_dep));
+  const past = groups.filter((g) => g.past).reverse();
   let html = "";
   if (!state.places.length) {
     html += `<a class="nudge" href="#/settings">${ic("home", "lg")}<span><b>Add your home</b>
@@ -263,7 +310,7 @@ async function viewTrips() {
   revealPhotos();
   const first = $("#first-trip");
   if (first) first.addEventListener("click", () => { location.hash = "#/add"; });
-  fillPhotos([...up, ...past]);
+  fillPhotos([...up, ...past].map((g) => g.dest));
 }
 
 /* ---------------------------------------------------------------- typeahead */
@@ -586,19 +633,21 @@ async function viewTrip(id) {
   $("#trip").innerHTML = tripHero(t) + `<div class="sheet"><div class="sheet-in">
       <div id="c-live"></div>
       ${pass(t)}
+      ${sameBooking(t)}
       <div id="c-leave"></div>
       <section class="sec" id="c-punct"><h2>How punctual it is</h2><div class="panel"><div class="sk"></div><div class="sk"></div></div></section>
-      <section class="sec" id="c-routes"><h2>${onwardTitle(t)}</h2><div class="panel"><div class="sk"></div></div></section>
-      <section class="sec" id="c-rem"></section>
-      <section class="sec" id="c-check"></section>
-      <section class="sec" id="c-details"></section></div></div>`;
+      <details class="sec fold" id="c-routes">${fold(onwardTitle(t), "Loading")}</details>
+      <details class="sec fold" id="c-rem"></details>
+      <details class="sec fold" id="c-check"></details>
+      <details class="sec fold" id="c-details"></details></div></div>`;
+  if (t.state !== "past") renderLive({ live: t.live, in_window: t.state === "live" }, t);
   revealPhotos($("#trip"));
   if (!t.photo) fillPhotos([t]);
   renderReminders(t); renderChecklist(t); renderDetails(t);
   const load = (refresh) => {
     const r = refresh ? "?refresh=1" : "";
     api(`/trips/${id}/stats${r}`).then(renderPunct).catch((e) => { $("#c-punct").innerHTML = `<h2>How punctual it is</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; });
-    api(`/trips/${id}/routes${r}`).then((d) => renderRoutes(d, t)).catch((e) => { $("#c-routes").innerHTML = `<h2>${onwardTitle(t)}</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; });
+    api(`/trips/${id}/routes${r}`).then((d) => renderRoutes(d, t)).catch((e) => { $("#c-routes").innerHTML = fold(onwardTitle(t), "Couldn't load routes", `<div class="panel"><p class="err">${esc(e.message)}</p></div>`); });
     if (t.state !== "past") {
       api(`/trips/${id}/live${r}`).then((d) => renderLive(d, t)).catch(() => {});
     }
@@ -610,8 +659,27 @@ async function viewTrip(id) {
   if (t.state === "live") state.timers.push(setInterval(() => api(`/trips/${id}/live`).then((d) => renderLive(d, t)).catch(() => {}), 60000));
 }
 
+/* A section that stays shut until tapped, with a one-line summary so it's useful closed. */
+function fold(title, summary, body = "") {
+  return `<summary><span class="fold-h"><h2>${esc(title)}</h2><span class="fold-sum">${esc(summary)}</span></span>${ic("chevron", "fold-ic")}</summary>
+    <div class="fold-body">${body}</div>`;
+}
+
+/* Every leg on the same booking, this one marked. */
+function sameBooking(t) {
+  const legs = [t, ...(t.booking_legs || [])].sort((a, b) => new Date(a.sched_dep) - new Date(b.sched_dep));
+  if (legs.length < 2) return "";
+  const ref = String(t.booking_ref || "").trim().toUpperCase();
+  return `<nav class="booking" aria-label="Legs on booking ${esc(ref)}"><h3>On booking ${esc(ref)}</h3>
+    ${legs.map((l) => {
+      const inner = `<b>${esc(l.dep_code || l.dep_name || "")} ${ic(KIND[l.kind].icon, "sm")} ${esc(l.arr_code || l.arr_name || "")}</b>
+        <span>${esc(fDay(l.sched_dep, l.dep_tz))}, ${fTime(l.sched_dep, l.dep_tz)}</span>`;
+      return l.id === t.id ? `<span class="leg here" aria-current="page">${inner}<em>This trip</em></span>` : `<a class="leg" href="#/trip/${l.id}">${inner}</a>`;
+    }).join("")}</nav>`;
+}
+
 function tripHero(t) {
-  const when = t.state === "past" ? "" : `<span class="pill yellow">${esc(cap(until(t.sched_dep)))}</span>`;
+  const when = t.state === "past" ? "" : `<span class="pill yellow">${esc(whenLabel(t))}</span>`;
   return `<header class="hero poster-${POSTER[t.kind]}" data-ph="${t.id}">${photoImg(t.photo)}${posterIcon(t)}
     <div class="hero-text"><h1>${esc(destTitle(t))}</h1>${destStation(t) ? `<p class="hero-station">${esc(destStation(t))}</p>` : ""}
       <p>${esc(fDayLong(t.sched_dep, t.dep_tz))}${when}</p></div>
@@ -642,12 +710,28 @@ function pass(t) {
   </article>`;
 }
 
+const TRACK_LABEL = { flight: "Track on FlightAware", uk_rail: "Live departures", it_rail: "" };
+const LIVE_LEAD = { flight: "4 h", uk_rail: "2 h", it_rail: "90 min" };
+
+function trackLink(t, url) {
+  url = url || t.track_url;
+  return url && TRACK_LABEL[t.kind] ? `<a class="btn tonal trackbtn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ic("open", "sm")} ${TRACK_LABEL[t.kind]}</a>` : "";
+}
+
 function renderLive(d, t) {
   const el = $("#c-live");
   if (!el) return;
   const l = d.live;
-  if (!d.in_window && !(l && l.found)) { el.innerHTML = ""; return; }
-  if (!l) { el.innerHTML = `<div class="status"><div class="s-main"><b>Live</b><span><span class="pulse"></span>Checking</span></div><div></div></div>`; return; }
+  if (!d.in_window && !(l && l.found)) {
+    el.innerHTML = `<div class="live-off"><div><b>Live status</b><span>Starts ${LIVE_LEAD[t.kind]} before departure.</span></div>${trackLink(t)}</div>`;
+    return;
+  }
+  const url = l && l.fa_id ? `https://www.flightaware.com/live/flight/id/${encodeURIComponent(l.fa_id)}` : t.track_url;
+  if (!l) {
+    el.innerHTML = `<div class="status"><div class="s-main"><b>Live</b><span><span class="pulse"></span>Checking</span></div><div></div></div>
+      <div class="live-links">${trackLink(t, url)}</div>`;
+    return;
+  }
   const flight = t.kind === "flight";
   const st = liveStatus(l, t.kind) || { tone: "neutral", text: l.status || "No live data yet" };
   const spot = flight ? l.gate : l.platform;
@@ -660,11 +744,44 @@ function renderLive(d, t) {
   const SOURCE = { flightaware: "FlightAware", aerodatabox: "AeroDataBox", ldb: "National Rail", viaggiatreno: "ViaggiaTreno" };
   const said = `Live${l.source ? ` from ${SOURCE[l.source] || l.source}` : ""}`;
   const src = l.fetched_at ? `updated ${fTime(l.fetched_at)}` : "";
+  const hadMap = $("#c-map", el);
   el.innerHTML = `<div class="status ${st.tone}" aria-live="polite">
       <div class="s-main"><b>${esc(st.text)}</b><span><span class="pulse"></span>${esc(said)}${src ? `, ${esc(src)}` : ""}</span></div>
       <div class="s-spot">${spot ? `<b>${esc(spot)}</b><span>${flight ? "Gate" : "Platform"}${l.platform_changed ? ", changed" : ""}</span>` : ""}</div>
       ${cells.length ? `<div class="status-grid">${cells.join("")}</div>` : ""}</div>
-    ${l.reason ? `<p class="note">${esc(l.reason)}</p>` : ""}${l.error ? `<p class="err">${esc(l.error)}</p>` : ""}`;
+    ${l.reason ? `<p class="note">${esc(l.reason)}</p>` : ""}${l.error ? `<p class="err">${esc(l.error)}</p>` : ""}
+    ${flight && l.found ? `<div class="mapcard" id="c-map">${hadMap ? hadMap.innerHTML : `<div class="sk" style="height:200px;margin:0"></div>`}</div>` : ""}
+    <div class="live-links">${trackLink(t, url)}</div>`;
+  if (flight && l.found) loadMap(t);
+}
+
+/* The flight on a map, drawn by the Pi: coastlines, the route, the plane. */
+async function loadMap(t) {
+  let m;
+  try { m = await api(`/trips/${t.id}/map`); } catch (e) { return; }
+  const box = $("#c-map");
+  if (!box || !m.map) { if (box) box.remove(); return; }
+  const g = m.map, [fx, fy] = g.from, [tx, ty] = g.to;
+  const label = (x, y, ox, oy, code) => {
+    const dx = x - ox, dy = y - oy, n = Math.hypot(dx, dy) || 1;  // away from the other airport
+    const lx = x + (dx / n) * 12, ly = y + (dy / n) * 12 + 5;
+    return `<circle class="port" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5"/>
+      <text class="port-l" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${dx < 0 ? "end" : "start"}">${esc(code || "")}</text>`;
+  };
+  const plane = g.plane && m.position ? `<g class="plane" transform="translate(${g.plane[0].toFixed(1)} ${g.plane[1].toFixed(1)}) rotate(${m.position.heading || 0})">
+      <use href="#i-plane" x="-13" y="-13" width="26" height="26"/></g>` : "";
+  const pos = m.position || {};
+  const stats = [];
+  if (pos.alt_ft) stats.push(`<div><b>${pos.alt_ft.toLocaleString("en-GB")} ft</b><span>Altitude</span></div>`);
+  if (pos.speed_kt) stats.push(`<div><b>${Math.round(pos.speed_kt * 1.852).toLocaleString("en-GB")} km/h</b><span>Ground speed</span></div>`);
+  stats.push(`<div><b>${Math.round(m.progress * 100)}%</b><span>of ${m.km_total.toLocaleString("en-GB")} km</span></div>`);
+  const note = m.landed ? "Landed." : !m.airborne ? "On the ground at the start. The map follows the flight once it takes off."
+    : m.estimated ? "Position estimated from the timetable, not from radar." : `Position from FlightAware${pos.at ? ` at ${fTime(pos.at)}` : ""}.`;
+  box.innerHTML = `<svg class="map" viewBox="0 0 ${g.w} ${g.h}" role="img" aria-label="Map of the flight from ${esc(t.dep_code)} to ${esc(t.arr_code)}">
+      <rect class="sea" width="${g.w}" height="${g.h}"/><path class="land" d="${g.land}"/>
+      <path class="route" d="${g.route}"/>${g.flown ? `<path class="flown" d="${g.flown}"/>` : ""}
+      ${label(fx, fy, tx, ty, t.dep_code)}${label(tx, ty, fx, fy, t.arr_code)}${plane}</svg>
+    <div class="map-stats">${stats.join("")}</div><p class="src">${esc(note)}${m.error ? ` ${esc(m.error)}` : ""}</p>`;
 }
 
 function periodTxt(p) {
@@ -753,7 +870,7 @@ function renderLeave(d, t) {
   const el = $("#c-leave");
   const leave = d.leave;
   if (!el) return;
-  if (!leave || !leave.at || t.state === "past") { el.innerHTML = ""; return; }
+  if (!leave || !leave.at || t.state === "past" || new Date(t.sched_dep) < new Date()) { el.innerHTML = ""; return; }
   const late = new Date(leave.at) < new Date() && new Date(t.sched_dep) > new Date();
   const legs = (leave.legs && leave.legs.length) ? leave.legs
     : String(leave.summary || "").split(" + ").filter((x) => x && x !== "Walk")
@@ -786,8 +903,10 @@ function renderRoutes(d, t) {
   const attr = [];
   if ((on.routes || []).some((r) => r.provider === "tfl")) attr.push("Powered by TfL Open Data");
   if ((on.routes || []).some((r) => r.provider === "transitous")) attr.push(`Routing by <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous and its data sources</a>, © OpenStreetMap contributors`);
-  el.innerHTML = `<h2>${onwardTitle(t)}</h2>${lead}${body || `<div class="panel"><p class="muted" style="margin:0">No routes yet.</p></div>`}
-    ${attr.length ? `<p class="attrib">${attr.join(". ")}.</p>` : ""}`;
+  const sum = (on.routes || []).map((r) => (r.options || [])[0] ? `${r.label} ${dur(r.options[0].minutes)}` : "").filter(Boolean).join(", ")
+    || on.note || "No routes yet";
+  el.innerHTML = fold(onwardTitle(t), sum, `${lead}${body || `<div class="panel"><p class="muted" style="margin:0">No routes yet.</p></div>`}
+    ${attr.length ? `<p class="attrib">${attr.join(". ")}.</p>` : ""}`);
 }
 
 const REM_LABEL = { night_before: "Pack & passport", checkin: "Online check-in", leave: "Time to leave", departing_soon: "Departing soon", custom: "Reminder" };
@@ -801,13 +920,15 @@ function renderReminders(t) {
       ${r.status === "pending" ? `<label class="switch"><input type="checkbox" data-rem="${r.id}" ${r.enabled ? "checked" : ""}><span></span></label>` : ""}
       ${!r.auto ? `<button class="icon-btn" data-del-rem="${r.id}" aria-label="Delete">${ic("delete", "sm")}</button>` : ""}</li>`;
   }).join("");
-  el.innerHTML = `<h2>Reminders</h2><div class="panel">${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted" style="margin:0">None scheduled.</p>`}
+  const pending = (t.reminders || []).filter((r) => r.status === "pending" && r.enabled);
+  const remSum = pending.length ? `${pending.length} to come, next ${fDayTime(pending[0].due, t.dep_tz)}` : "None scheduled";
+  el.innerHTML = fold("Reminders", remSum, `<div class="panel">${rows ? `<ul class="list">${rows}</ul>` : `<p class="muted" style="margin:0">None scheduled.</p>`}
     <hr class="soft"><label class="f">Add a reminder<input class="in" id="r-text" placeholder="Don't forget your passport" maxlength="200"></label>
     <div class="row"><label class="f">When<select class="in" id="r-when">
       <option value="-180">3 h before</option><option value="-1440">1 day before</option><option value="-4320">3 days before</option>
       <option value="-10080">1 week before</option><option value="custom">At a time…</option></select></label>
       <label class="f" id="r-at-wrap" hidden>Time (${esc(tzAbbr(t.sched_dep, t.dep_tz))})<input class="in" type="datetime-local" id="r-at"></label></div>
-    <div class="actions"><button class="btn tonal" id="r-add">${ic("add")} Add reminder</button></div></div>`;
+    <div class="actions"><button class="btn tonal" id="r-add">${ic("add")} Add reminder</button></div></div>`);
   $("#r-when").addEventListener("change", () => { $("#r-at-wrap").hidden = $("#r-when").value !== "custom"; });
   $$("[data-rem]", el).forEach((cb) => cb.addEventListener("change", async () => {
     try { await api(`/reminders/${cb.dataset.rem}`, { method: "PUT", body: { enabled: cb.checked } }); toast(cb.checked ? "Reminder on" : "Reminder off"); }
@@ -832,11 +953,10 @@ function renderReminders(t) {
 function renderChecklist(t) {
   const el = $("#c-check");
   const items = t.checklist || [];
-  el.innerHTML = `<h2>Packing list<span class="grow"></span><span class="small muted">${items.filter((i) => i.done).length} of ${items.length} packed</span></h2>
-    <div class="panel"><ul class="list">${items.map((it, i) => `<li class="${it.done ? "done" : ""}"><button class="check ${it.done ? "on" : ""}" data-ci="${i}" aria-label="Packed">${it.done ? ic("check") : ""}</button>
+  el.innerHTML = fold("Packing list", `${items.filter((i) => i.done).length} of ${items.length} packed`, `<div class="panel"><ul class="list">${items.map((it, i) => `<li class="${it.done ? "done" : ""}"><button class="check ${it.done ? "on" : ""}" data-ci="${i}" aria-label="Packed">${it.done ? ic("check") : ""}</button>
       <div class="grow t1">${esc(it.text)}</div><button class="icon-btn" data-cd="${i}" aria-label="Remove">${ic("delete", "sm")}</button></li>`).join("")}</ul>
     <div class="row" style="grid-template-columns:1fr auto;align-items:end"><input class="in" id="c-new" placeholder="Add item" maxlength="60"><button class="btn tonal" id="c-add">${ic("add")}</button></div>
-    <p class="note">Unpacked items go into the night-before and time-to-leave pushes.</p></div>`;
+    <p class="note">Unpacked items go into the night-before and time-to-leave pushes.</p></div>`);
   const save = async () => {
     try { const nt = await api(`/trips/${t.id}`, { method: "PUT", body: { checklist: t.checklist } }); t.checklist = nt.checklist; renderChecklist(t); }
     catch (e) { toast(e.message); }
@@ -853,7 +973,9 @@ function renderDetails(t) {
   const lp = localParts(t.sched_dep, t.dep_tz || homeTz());
   const la = t.sched_arr ? localParts(t.sched_arr, t.arr_tz || homeTz()).time : "";
   const liveOn = !(t.options && t.options.live_alerts === false);
-  el.innerHTML = `<h2>Trip details</h2><div class="panel">
+  const detSum = [t.booking_ref ? `Booking ref ${t.booking_ref}` : "", t.seat ? `seat ${t.seat}` : "", t.stay_name ? `staying at ${t.stay_name}` : ""]
+    .filter(Boolean).join(", ") || "Booking ref, seat and notes";
+  el.innerHTML = fold("Trip details", cap(detSum), `<div class="panel">
     <div class="row"><label class="f">Booking ref<input class="in" id="d-ref" value="${esc(t.booking_ref || "")}" autocapitalize="characters"></label>
     <label class="f">Seat<input class="in" id="d-seat" value="${esc(t.seat || "")}" autocapitalize="characters"></label></div>
     <label class="f">Staying at<div class="typeahead"><input class="in" id="d-stay" value="${esc(t.stay_name || "")}" placeholder="Hotel or address" autocomplete="off"></div></label>
@@ -863,7 +985,7 @@ function renderDetails(t) {
       <label class="f">Arrives<input class="in" type="time" id="d-at" value="${la}"></label></div>
     <ul class="list" style="margin-top:8px"><li><div class="grow"><div class="t1">Live alerts on travel day</div><div class="t2">Delays, ${t.kind === "flight" ? "gate" : "platform"}, cancellation, arrival</div></div>
       <label class="switch"><input type="checkbox" id="d-live" ${liveOn ? "checked" : ""}><span></span></label></li></ul>
-    <div class="actions"><button class="btn danger" id="d-del">${ic("delete", "sm")} Delete trip</button><button class="btn" id="d-save">Save changes</button></div></div>`;
+    <div class="actions"><button class="btn danger" id="d-del">${ic("delete", "sm")} Delete trip</button><button class="btn" id="d-save">Save changes</button></div></div>`);
   const stay = $("#d-stay");
   typeahead(stay, placeFetch, placeRender, (p) => { stay.value = p.name; stay.dataset.lat = p.lat; stay.dataset.lon = p.lon; });
   $("#d-live").addEventListener("change", async (e) => {
