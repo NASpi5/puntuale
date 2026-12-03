@@ -9,7 +9,11 @@ A private trip companion that runs on your own server and installs on your phone
   planning), "train in 20 min" with the platform, plus your own ("don't forget your passport", 1 day before…).
 - **Live alerts on travel day**: delays, cancellations, gate or platform, and "landed" with the way home.
 - **Getting there and onward**: the main public-transport options from where you arrive to your home,
-  where you're staying, or the city centre. TfL inside London, Transitous everywhere else.
+  where you're staying, or the city centre, sensible routes first (fewer changes beat a minute saved), with
+  a Directions button for your maps app. TfL inside London, Transitous everywhere else.
+- **One booking, several legs**: trips with the same booking reference show together, a connection shows as
+  a connection (no routes into a city you only change planes in), and the app flags a leg saved on the wrong
+  day or a booking reference typed as a flight number, with a one-tap fix.
 - **Private by design**: everything (trips, booking refs, places, history) lives in one SQLite file on your
   server. No accounts, analytics, CDNs or third-party scripts. Providers only ever see flight numbers,
   station codes and coordinates (your own places are rounded to ~100 m first).

@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime, time, timedelta
 
-from . import config, db, routing
+from . import config, db, itinerary, routing
 from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, parse_hhmm, tz
 
@@ -161,6 +161,9 @@ async def compute_leave(trip: dict) -> dict | None:
     """Route from your nearest saved place to the departure point and store the leave-by time on the trip."""
     settings = db.get_settings()
     buffer = settings["airport_buffer_min"] if trip["kind"] == "flight" else settings["station_buffer_min"]
+    if itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))["before"]:
+        trip["options"] = db.merge_options(trip["id"], {"leave": None})  # you're already there: it's a connection
+        return None
     try:
         g = await routing.getting_there(trip, buffer)
     except ProviderError as exc:

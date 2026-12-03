@@ -252,7 +252,8 @@ function groupTrips(trips) {
 }
 function groupDates(g) {
   const first = g.legs[0], last = g.legs[g.legs.length - 1];
-  return g.legs.length === 1 ? fDayLong(first.sched_dep, first.dep_tz) : `${fDay(first.sched_dep, first.dep_tz)} to ${fDay(last.sched_dep, last.dep_tz)}`;
+  const a = fDay(first.sched_dep, first.dep_tz), b = fDay(last.sched_dep, last.dep_tz);
+  return g.legs.length === 1 || a === b ? fDayLong(first.sched_dep, first.dep_tz) : `${a} to ${b}`;
 }
 function stub(t, withDay) {
   return `<a class="stub${t.state === "past" ? " done" : ""}" href="#/trip/${t.id}">
@@ -637,10 +638,18 @@ async function viewTrip(id) {
   clearTimers();
   app.innerHTML = `<div class="topbar" id="tb" aria-hidden="true"><span id="tb-title"></span></div>
     <button class="float-btn back" data-act="back" aria-label="Back">${ic("back")}</button>
-    <div class="float-tools"><button class="float-btn" id="t-refresh" aria-label="Refresh">${ic("refresh")}</button>
+    <div class="float-tools"><button class="float-btn" id="t-edit" aria-label="Edit trip">${ic("edit")}</button>
+      <button class="float-btn" id="t-refresh" aria-label="Refresh">${ic("refresh")}</button>
       <button class="float-btn" data-act="theme" aria-label="Day or night">${ic(themeIcon())}</button></div>
     <div id="trip"><div class="hero poster-flight"></div><div class="sheet"><div class="sheet-in"><div class="sk"></div><div class="sk"></div></div></div></div>`;
   bindBar();
+  $("#t-edit").addEventListener("click", () => {
+    const d = $("#c-details");
+    if (!d || !d.innerHTML) return;
+    d.open = true;
+    d.scrollIntoView({ behavior: "smooth", block: "start" });
+    setTimeout(() => { const f = $("#d-num") || $("#d-date"); if (f) f.focus({ preventScroll: true }); }, 450);
+  });
   let t;
   try { t = await api(`/trips/${id}`); } catch (e) { $(".sheet-in").innerHTML = errorCard(e); return; }
   document.title = `${destTitle(t)} | Puntuale`;
@@ -655,6 +664,7 @@ async function viewTrip(id) {
       <div id="c-live"></div>
       ${pass(t)}
       ${sameBooking(t)}
+      ${bookingIssues(t)}
       <div id="c-leave"></div>
       <section class="sec" id="c-punct"><h2>How punctual it is</h2><div class="panel"><div class="sk"></div><div class="sk"></div></div></section>
       <details class="sec fold" id="c-routes">${fold(onwardTitle(t), "Loading")}</details>
@@ -664,7 +674,7 @@ async function viewTrip(id) {
   if (t.state !== "past") renderLive({ live: t.live, in_window: t.state === "live" }, t);
   revealPhotos($("#trip"));
   if (!t.photo) fillPhotos([t]);
-  renderReminders(t); renderChecklist(t); renderDetails(t);
+  renderReminders(t); renderChecklist(t); renderDetails(t); bindIssues(t);
   const load = (refresh) => {
     const r = refresh ? "?refresh=1" : "";
     api(`/trips/${id}/stats${r}`).then(renderPunct).catch((e) => { $("#c-punct").innerHTML = `<h2>How punctual it is</h2><div class="panel"><p class="err">${esc(e.message)}</p></div>`; });
@@ -697,6 +707,33 @@ function sameBooking(t) {
         <span>${esc(fDay(l.sched_dep, l.dep_tz))}, ${fTime(l.sched_dep, l.dep_tz)}</span>`;
       return l.id === t.id ? `<span class="leg here" aria-current="page">${inner}<em>This trip</em></span>` : `<a class="leg" href="#/trip/${l.id}">${inner}</a>`;
     }).join("")}</nav>`;
+}
+
+/* A booking's legs checked against each other: a connection saved on the wrong day, or the booking reference
+   typed as a flight number. Each with a one-tap fix. */
+function bookingIssues(t) {
+  const list = t.booking_issues || [];
+  if (!list.length) return "";
+  return `<div class="checkbook" role="status"><h3>${ic("bell", "sm")} Check booking ${esc(String(t.booking_ref || "").trim().toUpperCase())}</h3>
+    ${list.map((x, i) => `<p>${esc(x.text)}</p><button class="btn ${x.action.method === "DELETE" ? "danger" : "tonal"}" data-fix="${i}">${esc(x.action.label)}</button>`).join("")}</div>`;
+}
+function bindIssues(t) {
+  $$("[data-fix]").forEach((b) => {
+    let armed = false;
+    b.addEventListener("click", async () => {
+      const x = t.booking_issues[+b.dataset.fix], a = x.action;
+      if (a.method === "DELETE" && !armed) {
+        armed = true; b.textContent = "Tap again to delete"; setTimeout(() => { armed = false; b.textContent = a.label; }, 4000); return;
+      }
+      b.disabled = true;
+      try {
+        if (a.method === "DELETE") await api(`/trips/${a.trip_id}`, { method: "DELETE" });
+        else await api(`/trips/${a.trip_id}`, { method: "PUT", body: a.body });
+        toast(a.method === "DELETE" ? "Deleted" : "Moved");
+        if (a.method === "DELETE" && a.trip_id === t.id) location.hash = "#/"; else viewTrip(t.id);
+      } catch (e) { toast(e.message); b.disabled = false; }
+    });
+  });
 }
 
 function tripHero(t) {
@@ -885,7 +922,9 @@ function legChips(o) {
   const legs = (o.legs || []).filter((l) => l.mode !== "walk" || l.minutes >= 3);
   return legs.map((l) => linePill(l.mode, l.line, l.minutes)).join(SEP);
 }
-function geoLink(lat, lon, label) { return `geo:${lat},${lon}?q=${lat},${lon}(${encodeURIComponent(label || "Destination")})`; }
+/* Directions in the maps app (Google Maps, or the browser if it isn't installed), from wherever you are then. */
+const mapsLink = (lat, lon) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=transit`;
+const OUT = 'target="_blank" rel="noopener noreferrer"';
 
 /* The yellow block: when to leave, the lines that get you there, and the way there in your maps app. */
 function renderLeave(d, t) {
@@ -893,12 +932,19 @@ function renderLeave(d, t) {
   const leave = d.leave, dep = d.departure;
   if (!el) return;
   if (t.state === "past" || new Date(t.sched_dep) < new Date()) { el.innerHTML = ""; return; }
+  const before = t.connection && t.connection.before;
+  if (before) {  // you're already there: you arrive on the previous leg of the booking
+    el.innerHTML = `<div class="getthere"><div><b>Connection from ${esc(before.code || "your previous leg")}</b>
+      <span>It gets in at ${fTime(before.sched_arr, before.arr_tz)}, ${esc(dur(before.minutes))} before this ${t.kind === "flight" ? "flight" : "train"} leaves.</span></div>
+      <a class="btn tonal" href="#/trip/${before.id}">${ic("open", "sm")} ${esc(before.code || "Previous leg")}</a></div>`;
+    return;
+  }
   const where = dep ? (t.kind === "flight" ? shortName(dep.name) || dep.name : dep.name) : "";
-  const maps = dep ? `<a class="maplink" href="${esc(geoLink(dep.lat, dep.lon, dep.name))}">${ic("map", "sm")} Directions to ${esc(where)}</a>` : "";
+  const maps = dep ? `<a class="maplink" href="${esc(mapsLink(dep.lat, dep.lon))}" ${OUT}>${ic("map", "sm")} Directions to ${esc(where)}</a>` : "";
   if (!leave || !leave.at) {
     el.innerHTML = dep ? `<div class="getthere"><div><b>Getting to ${esc(where)}</b>
       ${state.places.length ? "" : `<span>Add your home in Settings for a time to leave.</span>`}</div>
-      <a class="btn tonal" href="${esc(geoLink(dep.lat, dep.lon, dep.name))}">${ic("map", "sm")} Open in maps</a></div>` : "";
+      <a class="btn tonal" href="${esc(mapsLink(dep.lat, dep.lon))}" ${OUT}>${ic("map", "sm")} Directions</a></div>` : "";
     return;
   }
   const late = new Date(leave.at) < new Date() && new Date(t.sched_dep) > new Date();
@@ -917,6 +963,15 @@ function renderRoutes(d, t) {
   renderLeave(d, t);
   const el = $("#c-routes");
   const on = d.onward;
+  if (on.connection) {
+    const c = on.connection, to = c.arr_city || shortName(c.arr_name) || c.arr_code || "";
+    const place = t.kind === "flight" ? "airport" : "station";
+    el.innerHTML = fold("Your connection", `${c.code || "Next leg"} to ${to} at ${fTime(c.sched_dep, c.dep_tz)}, ${dur(c.minutes)} to change`,
+      `<div class="panel"><p style="margin:0 0 12px">${esc(c.code || "Your next leg")} to ${esc(to)} leaves at <b>${fTime(c.sched_dep, c.dep_tz)}</b>,
+        ${esc(dur(c.minutes))} after you get in. You stay at the ${place}.</p>
+        <a class="btn tonal" href="#/trip/${c.id}">${ic("open", "sm")} Open ${esc(c.code || "the next leg")}</a></div>`);
+    return;
+  }
   let body = "";
   if (on.note) body += `<div class="panel"><p class="note" style="margin:0">${esc(on.note)}</p></div>`;
   for (const r of on.routes || []) {
@@ -924,13 +979,13 @@ function renderRoutes(d, t) {
     if (r.error && !(r.options || []).length) h += `<p class="note">${esc(r.error)}</p>`;
     for (const o of (r.options || []).slice(0, 3)) {
       const changes = o.transfers ? `${o.transfers} ${o.transfers === 1 ? "change" : "changes"}` : "Direct";
-      h += `<div class="opt"><div class="opt-top"><b>${esc(dur(o.minutes))}</b><span class="when">${o.start ? `${fTime(o.start, t.arr_tz)}–${fTime(o.end, t.arr_tz)}` : ""}</span>
+      h += `<div class="opt"><div class="opt-top"><b>${esc(dur(o.minutes))}</b>
         <span class="muted">${changes}${o.fare ? `, £${o.fare.toFixed(2)}` : ""}</span></div><div class="legs">${legChips(o)}</div></div>`;
     }
-    h += `<a class="btn text" href="${esc(geoLink(r.lat, r.lon, r.label))}">${ic("map", "sm")} Open in maps</a>`;
+    h += `<a class="btn text" href="${esc(mapsLink(r.lat, r.lon))}" ${OUT}>${ic("map", "sm")} Directions</a>`;
     body += `<div class="panel route-target">${h}</div>`;
   }
-  const lead = (on.routes || []).length ? `<p class="small muted" style="margin:-4px 4px 10px">From ${esc(on.from)}${on.when ? `, leaving around ${fTime(on.when, t.arr_tz)}` : ""}</p>` : "";
+  const lead = (on.routes || []).length ? `<p class="small muted" style="margin:-4px 4px 10px">From ${esc(on.from)}</p>` : "";
   const attr = [];
   if ((on.routes || []).some((r) => r.provider === "tfl")) attr.push("Powered by TfL Open Data");
   if ((on.routes || []).some((r) => r.provider === "transitous")) attr.push(`Routing by <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous and its data sources</a>, © OpenStreetMap contributors`);
@@ -1006,8 +1061,10 @@ function renderDetails(t) {
   const liveOn = !(t.options && t.options.live_alerts === false);
   const detSum = [t.booking_ref ? `Booking ref ${t.booking_ref}` : "", t.seat ? `seat ${t.seat}` : "", t.stay_name ? `staying at ${t.stay_name}` : ""]
     .filter(Boolean).join(", ") || "Booking ref, seat and notes";
-  el.innerHTML = fold("Trip details", cap(detSum), `<div class="panel">
-    <div class="row"><label class="f">Booking ref<input class="in" id="d-ref" value="${esc(t.booking_ref || "")}" autocapitalize="characters"></label>
+  const num = t.kind === "uk_rail" ? "" : `<label class="f">${t.kind === "flight" ? "Flight number" : "Train number"}<input class="in" id="d-num"
+    value="${esc(t.code || "")}" autocapitalize="characters" autocomplete="off"></label>`;
+  el.innerHTML = fold("Edit trip", cap(detSum), `<div class="panel">
+    ${num}<div class="row"><label class="f">Booking ref<input class="in" id="d-ref" value="${esc(t.booking_ref || "")}" autocapitalize="characters"></label>
     <label class="f">Seat<input class="in" id="d-seat" value="${esc(t.seat || "")}" autocapitalize="characters"></label></div>
     <label class="f">Staying at<div class="typeahead"><input class="in" id="d-stay" value="${esc(t.stay_name || "")}" placeholder="Hotel or address" autocomplete="off"></div></label>
     <label class="f">Notes<textarea class="in" id="d-notes">${esc(t.notes || "")}</textarea></label>
@@ -1025,6 +1082,7 @@ function renderDetails(t) {
   });
   $("#d-save").addEventListener("click", async () => {
     const body = { booking_ref: $("#d-ref").value, seat: $("#d-seat").value, notes: $("#d-notes").value };
+    if ($("#d-num") && $("#d-num").value.trim() && $("#d-num").value.trim().toUpperCase() !== String(t.code || "").toUpperCase()) body.number = $("#d-num").value.trim();
     if (stay.dataset.lat) body.stay = { name: stay.value, lat: +stay.dataset.lat, lon: +stay.dataset.lon };
     else if (!stay.value.trim() && t.stay_name) body.clear_stay = true;
     if ($("#d-date").value !== lp.date) body.date = $("#d-date").value;

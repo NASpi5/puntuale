@@ -255,7 +255,8 @@ class Mock:
                                           {"mode": "WALK", "duration": 240, "from": {"name": "Bari Centrale"}, "to": {"name": "Centre"}}]}]}
 
     # --- Wikimedia (destination photos) ----------------------------------
-    WIKI_FILES = {"Q1214": "Bari lungomare.jpg", "Q84": "London skyline.jpg", "Q8977": "Stansted terminal.jpg"}
+    WIKI_FILES = {"Q1214": "Bari lungomare.jpg", "Q84": "London skyline.jpg", "Q8977": "Stansted terminal.jpg",
+                  "Q490": "Milano Duomo.jpg", "Q1543": "Coreografia Curva Sud.jpg"}
 
     def wiki_summary(self, lang, title):
         if title == "Bari":
@@ -265,6 +266,12 @@ class Mock:
         if title == "London":
             return {"type": "standard", "title": "London", "lang": lang, "coordinates": {"lat": 51.507, "lon": -0.1275},
                     "wikibase_item": "Q84"}
+        if title == "Milan" and lang == "it":  # Italian Wikipedia's "Milan" is the football club
+            return {"type": "standard", "title": "Associazione Calcio Milan", "description": "club calcistico italiano di Milano",
+                    "coordinates": {"lat": 45.478, "lon": 9.124}, "wikibase_item": "Q1543"}
+        if title == "Milan":
+            return {"type": "standard", "title": "Milan", "description": "Second-largest city in Italy",
+                    "coordinates": {"lat": 45.4669, "lon": 9.19}, "wikibase_item": "Q490"}
         return None
 
     def wiki_geosearch(self):

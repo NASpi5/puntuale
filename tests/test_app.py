@@ -349,6 +349,98 @@ def test_italian_history_from_arrival_board(client, mock):
     assert len(db.observations("it_rail", "IT2549")) == 1
 
 
+# ------------------------------------------------------------------ one booking, several legs
+
+def _flight(client, day, number, dep, arr, dep_time, arr_time, ref="K7XQ2D"):
+    r = client.post("/api/trips", json={"kind": "flight", "date": day, "number": number, "dep": dep, "arr": arr,
+                                        "dep_time": dep_time, "arr_time": arr_time, "booking_ref": ref})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def test_booking_checks_and_connection(client, mock):
+    day = future_day(14)
+    today = datetime.now(UTC).date().isoformat()
+    first = _flight(client, day, "AZ201", "LCY", "LIN", "10:05", "12:55")
+    second = _flight(client, today, "AZ1651", "LIN", "BRI", "15:30", "17:15", ref="k7xq2d")  # saved on the wrong day
+    # The booking reference typed as a flight number: refused now, with a pointer to the booking's flights...
+    r = client.post("/api/trips", json={"kind": "flight", "date": day, "number": "K7XQ2D", "dep": "LCY", "arr": "BRI",
+                                        "dep_time": "10:10", "booking_ref": "K7XQ2D"})
+    assert r.status_code == 400 and "its flights are already in your trips (AZ1651, AZ201)" in r.json()["detail"]
+    res = client.post("/api/lookup/flight", json={"number": "K7XQ2D", "date": day}).json()
+    assert "booking reference" in res["error"] and "AZ201" in res["error"]
+    # ...but one saved before that is flagged, as is the connection on the wrong day.
+    from app import lookup
+    old_entry = lookup.manual_flight("AZ201", day, "LCY", "BRI", "10:10", None)
+    placeholder = db.save_trip({**old_entry, "code": "K7XQ2D", "booking_ref": "K7XQ2D", "checklist": [], "options": {}})
+    t = client.get(f"/api/trips/{first}").json()
+    kinds = {i["kind"]: i for i in t["booking_issues"]}
+    assert set(kinds) == {"not_a_flight", "connection_day"}
+    assert kinds["not_a_flight"]["action"] == {"label": "Delete the K7XQ2D entry", "method": "DELETE", "trip_id": placeholder}
+    fix = kinds["connection_day"]["action"]
+    assert fix["trip_id"] == second and fix["body"] == {"date": day} and fix["label"].startswith("Move AZ1651 to ")
+    assert len(t["booking_legs"]) == 2
+    # The fixes, as the buttons send them.
+    assert client.put(f"/api/trips/{second}", json=fix["body"]).status_code == 200
+    assert client.delete(f"/api/trips/{placeholder}").status_code == 200
+    t = client.get(f"/api/trips/{first}").json()
+    assert t["booking_issues"] == [] and t["connection"]["after"]["id"] == second and t["connection"]["after"]["minutes"] == 155
+    t2 = client.get(f"/api/trips/{second}").json()
+    assert t2["connection"]["before"]["code"] == "AZ201" and t2["local_date"] == day
+    assert (t2.get("options") or {}).get("leave") is None  # no "leave home by" for a connecting flight
+    # After AZ201 lands you change planes: no routes into Milan.
+    n = len(mock.calls)
+    rt = client.get(f"/api/trips/{first}/routes").json()
+    assert rt["onward"]["connection"]["code"] == "AZ1651" and rt["onward"]["routes"] == []
+    assert not [c for c in mock.calls[n:] if c.url.host == "api.tfl.gov.uk" or c.url.path.endswith("/plan")]
+
+
+def test_edit_flight_number(client, mock):
+    tid = _flight(client, future_day(14), "AZ201", "LCY", "LIN", "10:05", "12:55")
+    assert client.put(f"/api/trips/{tid}", json={"number": "az 203"}).json()["code"] == "AZ203"
+    r = client.put(f"/api/trips/{tid}", json={"number": "K7XQ2D"})
+    assert r.status_code == 400 and "booking reference" in r.json()["detail"]
+
+
+def test_leave_by_prefers_the_obvious_route(client, mock, monkeypatch):
+    from app import routing
+    client.post("/api/places", json={"name": "Home", "lat": 51.508, "lon": -0.128, "is_home": True})
+    day = future_day(14)
+    trip = db.get_trip(_flight(client, day, "AZ201", "LCY", "LIN", "10:05", "12:55"))
+
+    def opt(start, end, mins, lines, walks=(14, 3), bus=()):
+        legs = [{"mode": "walk", "line": "", "minutes": walks[0]}]
+        legs += [{"mode": "bus" if x in bus else "subway", "line": x, "minutes": 10} for x in lines]
+        legs += [{"mode": "walk", "line": "", "minutes": w} for w in walks[1:]]
+        return {"start": f"{day}T{start}:00Z", "end": f"{day}T{end}:00Z", "minutes": mins, "legs": legs,
+                "transfers": len(lines) - 1}
+
+    # The shape of TfL's answer for such a journey: its quickest three, then rail only.
+    options = [opt("07:02", "07:51", 49, ["Windrush", "Elizabeth line", "474"], (14, 4), bus=("474",)),
+               opt("07:11", "07:59", 48, ["Windrush", "Elizabeth line", "DLR"], (14, 7, 3)),
+               opt("07:11", "08:04", 53, ["21", "Central", "DLR"], (6, 7, 3), bus=("21",)),
+               opt("07:01", "07:49", 48, ["Northern", "DLR"]),
+               opt("07:10", "07:59", 49, ["Northern", "DLR"])]
+
+    async def fake_route(src, dst, when, refresh=False, arrive_by=False):
+        return {"provider": "tfl", "options": options, "error": None}
+
+    async def access(code, lat, lon):
+        return lat, lon
+    monkeypatch.setattr(routing, "route", fake_route)
+    monkeypatch.setattr(routing, "airport_access", access)
+    best = asyncio.run(routing.getting_there(trip, 120))["best"]
+    assert routing.signature(best) == ("Northern", "DLR") and best["start"] == f"{day}T07:10:00Z"
+    assert [routing.signature(o) for o in routing.rank(options)][0] == ("Northern", "DLR")
+
+
+def test_tfl_asks_for_rail_options_too(client, mock):
+    from app.providers import tfl
+    opts = asyncio.run(tfl.journeys(51.508, -0.128, 51.5034, 0.0487, datetime(2026, 12, 17, 8, 5, tzinfo=UTC), arrive_by=True))
+    modes = [c.url.params.get("mode") for c in mock.calls if c.url.host == "api.tfl.gov.uk"]
+    assert modes == [None, tfl.RAIL_MODES] and len(opts) == 1  # same journey twice: kept once
+
+
 # ------------------------------------------------------------------ routes & leave time
 
 def test_routes_home_and_centre(client, mock):
@@ -470,12 +562,24 @@ def test_destination_photo_from_commons(client, mock):
     assert ph["source"] == "https://commons.wikimedia.org/wiki/File:Bari_lungomare.jpg"  # the Wikidata image, not the collage
     img = client.get(ph["url"])
     assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg" and img.content.startswith(b"\xff\xd8\xff")
-    assert any(c.url.host == "it.wikipedia.org" for c in mock.calls)  # Italian Wikipedia first for Italy
+    wiki = [c.url.host for c in mock.calls if c.url.host.endswith("wikipedia.org")]
+    assert wiki[0] == "en.wikipedia.org"  # airport lists name cities in English
     n = len(mock.calls)
     assert client.get(f"/api/trips/{tid}/photo").json()["photo"]["url"] == ph["url"]
     assert len(mock.calls) == n  # kept on the Pi
     assert client.get("/api/trips").json()["trips"][0]["photo"]["url"] == ph["url"]
     assert client.get("/api/photos/..%2Fpuntuale.db").status_code == 404
+
+
+def test_photo_is_of_the_city_not_a_namesake(client, mock):
+    from app import photos
+    r = client.post("/api/trips", json={"kind": "flight", "date": future_day(10), "number": "AZ201", "dep": "LCY", "arr": "LIN",
+                                        "dep_time": "10:05", "arr_time": "12:55"})
+    ph = client.get(f"/api/trips/{r.json()['id']}/photo").json()["photo"]
+    assert ph["place"] == "Milan" and ph["source"].endswith("Milano_Duomo.jpg")
+    # Looked up in Italian first (as for an Italian station), "Milan" is AC Milan: skipped for the city.
+    meta = asyncio.run(photos._resolve({"name": "Milan", "lang": "it", "country": "IT", "lat": 45.449, "lon": 9.278}))
+    assert meta["place"] == "Milan" and "Duomo" in meta["source"]
 
 
 def test_train_photo_and_wipe(client, mock):

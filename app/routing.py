@@ -66,6 +66,30 @@ async def airport_access(code: str | None, lat: float, lon: float) -> tuple[floa
     return lat, lon
 
 
+def score(o: dict) -> float:
+    """Lower is better: time, plus a few minutes for each change, each bus and long walks, so the obvious
+    two-train route beats a three-leg one that saves a minute."""
+    legs = o.get("legs") or []
+    rides = [lg for lg in legs if lg.get("mode") != "walk"]
+    buses = sum(1 for lg in rides if lg.get("mode") in ("bus", "coach"))
+    walk = sum(lg.get("minutes") or 0 for lg in legs if lg.get("mode") == "walk")
+    return (o.get("minutes") or 0) + 8 * max(0, len(rides) - 1) + 3 * buses + 0.5 * max(0, walk - 15)
+
+
+def signature(o: dict) -> tuple:
+    return tuple((lg.get("line") or lg.get("mode") or "") for lg in o.get("legs") or [] if lg.get("mode") != "walk")
+
+
+def rank(options: list[dict]) -> list[dict]:
+    """One option per route (the first to leave), best route first."""
+    first: dict[tuple, dict] = {}
+    for o in options:
+        k = signature(o)
+        if k not in first or (o.get("start") or "") < (first[k].get("start") or ""):
+            first[k] = o
+    return sorted(first.values(), key=score)
+
+
 def _bucket(dt: datetime) -> str:
     return dt.strftime("%Y%m%d%H") + ("00" if dt.minute < 30 else "30")
 
@@ -179,7 +203,8 @@ async def ways_from_arrival(trip: dict, refresh: bool = False, live: dict | None
     results = await asyncio.gather(*(route(origin, dst, when, refresh) for _, _, dst in targets))
     routes = []
     for (kind, label, dst), res in zip(targets, results):
-        routes.append({"kind": kind, "label": label, "lat": dst["lat"], "lon": dst["lon"], **res})
+        routes.append({"kind": kind, "label": label, "lat": dst["lat"], "lon": dst["lon"],
+                       **res, "options": rank(res.get("options") or [])})
     note = None
     if not targets:
         note = ("Add a home or place in Settings (or a 'staying at' address on the trip) to see ways onward."
@@ -223,10 +248,16 @@ async def getting_there(trip: dict, buffer_min: int, refresh: bool = False) -> d
     good = [o for o in res.get("options") or []
             if parse_dt(o.get("end")) and parse_dt(o.get("start"))
             and target_arrival - timedelta(hours=3) <= parse_dt(o["end"]) <= target_arrival + slack]
-    best = max(good, key=lambda o: o["start"]) if good else None
+    # The latest departure of each route, then the most sensible route (not just the one leaving a minute later).
+    latest: dict[tuple, dict] = {}
+    for o in good:
+        k = signature(o)
+        if k not in latest or o["start"] > latest[k]["start"]:
+            latest[k] = o
+    best = min(latest.values(), key=lambda o: (score(o), -parse_dt(o["start"]).timestamp())) if latest else None
     if best is None and res.get("options"):
         # Timetable didn't line up (e.g. far-future date): keep the fastest route's shape, shift it to arrive on time.
-        fastest = min(res["options"], key=lambda o: o.get("minutes") or 10 ** 6)
+        fastest = min(res["options"], key=score)
         mins = fastest.get("minutes") or 0
         best = {**fastest, "start": iso(target_arrival - timedelta(minutes=mins)), "end": iso(target_arrival),
                 "estimated": True}

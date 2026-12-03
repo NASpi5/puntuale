@@ -33,6 +33,7 @@ IT_STATION_WORDS = {"centrale", "c.le", "termini", "tiburtina", "ostiense", "por
                     "centro", "stazione"}
 AIRPORT = re.compile(r"\b(airport|aeroporto)\b", re.I)
 _locks: dict[str, asyncio.Lock] = {}
+CACHE = "photo2"  # bumped when the choice of photo changes, so old picks are looked up again
 
 
 def enabled() -> bool:
@@ -63,18 +64,18 @@ def destination(trip: dict) -> dict | None:
     """What the photo should show: a city name to look up, plus the arrival point to check it against."""
     country = (trip.get("arr_country") or "").upper()
     lat, lon = trip.get("arr_lat"), trip.get("arr_lon")
-    name = None
+    name, lang = None, None
     if trip.get("kind") == "flight":
-        name = trip.get("arr_city") or None
+        name, lang = trip.get("arr_city") or None, "en"  # airport lists name cities in English: "Milan", not "Milano"
     elif country == "IT" and trip.get("arr_name"):
-        name = it_town(trip["arr_name"].title()) or None
+        name, lang = it_town(trip["arr_name"].title()) or None, "it"
     elif country == "GB" and (trip.get("arr_name") or "").lower().startswith("london "):
-        name = "London"
+        name, lang = "London", "en"
     if not name and lat is None:
         return None
     key = f"{country}:{name}" if name else f"{country}:{round(lat, 2)},{round(lon, 2)}"
     airport = trip.get("kind") != "flight" and bool(AIRPORT.search(trip.get("arr_name") or ""))
-    return {"key": key, "name": name, "country": country, "lat": lat, "lon": lon, "airport": airport}
+    return {"key": key, "name": name, "lang": lang, "country": country, "lat": lat, "lon": lon, "airport": airport}
 
 
 def _public(meta: dict | None) -> dict | None:
@@ -91,7 +92,7 @@ def cached_for_trip(trip: dict) -> dict | None:
     if not enabled():
         return None
     dest = destination(trip)
-    return _public(db.cache_get(f"photo:{dest['key']}")) if dest else None
+    return _public(db.cache_get(f"{CACHE}:{dest['key']}")) if dest else None
 
 
 async def for_trip(trip: dict) -> dict | None:
@@ -100,7 +101,7 @@ async def for_trip(trip: dict) -> dict | None:
     dest = destination(trip)
     if not dest:
         return None
-    ckey = f"photo:{dest['key']}"
+    ckey = f"{CACHE}:{dest['key']}"
     lock = _locks.setdefault(ckey, asyncio.Lock())
     async with lock:
         meta = db.cache_get(ckey)
@@ -129,8 +130,15 @@ def _near(dest: dict, coords: dict | None, km: float = 80) -> bool:
     return haversine_km(dest["lat"], dest["lon"], coords["lat"], coords["lon"]) <= km
 
 
+def _is_place(summary: dict) -> bool:
+    """A town or city, not a football club that shares its name (Italian Wikipedia's "Milan" is AC Milan)."""
+    desc = summary.get("description") or ""
+    return bool(SETTLEMENT.search(desc)) if desc else bool(summary.get("coordinates"))
+
+
 async def _resolve(dest: dict) -> dict | None:
-    langs = list(dict.fromkeys([LANG.get(dest["country"], "en"), "en"]))
+    local = LANG.get(dest["country"], "en")
+    langs = list(dict.fromkeys([dest.get("lang") or local, local, "en"]))
     article = None
     if dest["name"]:
         for lang in langs:
@@ -141,7 +149,7 @@ async def _resolve(dest: dict) -> dict | None:
                 if exc.status == 404:
                     continue
                 raise
-            if s.get("type") == "standard" and _near(dest, s.get("coordinates")):
+            if s.get("type") == "standard" and _near(dest, s.get("coordinates")) and _is_place(s):
                 article = {"lang": lang, **s}
                 break
     if article is None and dest["lat"] is not None:

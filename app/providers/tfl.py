@@ -29,6 +29,11 @@ def _local(s: str | None):
     return iso(dt)
 
 
+# Trains only (no buses): TfL's quickest three can all be bus or Overground variants that are a minute faster
+# than the obvious tube ride (to Bank, then the DLR), so we ask for rail too and pick from both.
+RAIL_MODES = "tube,dlr,elizabeth-line,overground,national-rail,walking"
+
+
 async def journeys(f_lat, f_lon, t_lat, t_lon, when_utc: datetime, arrive_by: bool = False) -> list[dict]:
     when = when_utc.astimezone(tz(LONDON))
     params = {"date": when.strftime("%Y%m%d"), "time": when.strftime("%H%M"), "timeIs": "Arriving" if arrive_by else "Departing",
@@ -40,7 +45,21 @@ async def journeys(f_lat, f_lon, t_lat, t_lon, when_utc: datetime, arrive_by: bo
     db.add_usage(PROVIDER, 1, 0)
     if resp.status_code == 300:
         raise ProviderError(PROVIDER, "TfL could not resolve one of the locations")
-    return summarize(resp.json())
+    out = summarize(resp.json())
+    try:
+        rail = await request(PROVIDER, "GET", url, params={**params, "mode": RAIL_MODES}, retries=0)
+        db.add_usage(PROVIDER, 1, 0)
+        if rail.status_code == 200:
+            out += summarize(rail.json())
+    except ProviderError:
+        pass  # the first answer is enough
+    seen, unique = set(), []
+    for o in out:
+        k = (o["start"], o["end"], tuple(l["line"] or l["mode"] for l in o["legs"] if l["mode"] != "walk"))
+        if k not in seen:
+            seen.add(k)
+            unique.append(o)
+    return unique
 
 
 def summarize(data: dict) -> list[dict]:

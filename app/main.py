@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import booking, config, db, italy, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats
+from . import booking, config, db, italy, itinerary, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats
 from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, rfi, tfl, transitous
 from .providers.http import ProviderError, aclose, request
 from .util import haversine_km, iso, local_to_utc, now_utc, parse_dt, tz
@@ -209,7 +209,10 @@ class FlightLookup(BaseModel):
 
 @app.post("/api/lookup/flight")
 async def lookup_flight(body: FlightLookup):
-    return await lookup.lookup_flight(body.number, body.date)
+    res = await lookup.lookup_flight(body.number, body.date)
+    if not res.get("candidates") and not refdata.flight_key(body.number):
+        res["error"] = itinerary.booking_hint(body.number, db.list_trips()) or res.get("error")
+    return res
 
 
 class TrainLookup(BaseModel):
@@ -313,6 +316,9 @@ async def _build_trip(body: TripIn) -> dict:
         else:
             if not (body.number and body.dep and body.arr and body.dep_time):
                 raise ValueError("Flight number, from, to and departure time are needed.")
+            if not refdata.flight_key(body.number):
+                raise ValueError(itinerary.booking_hint(body.number, db.list_trips())
+                                 or "That doesn't look like a flight number (e.g. FR8346, BA2490).")
             trip = lookup.manual_flight(body.number, body.date, body.dep, body.arr, body.dep_time, body.arr_time)
     elif body.kind == "uk_rail":
         if not (body.dep and body.arr and body.dep_time):
@@ -359,11 +365,13 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
     out["photo"] = photos.cached_for_trip(trip)
     out["track_url"] = track_url(trip, out["live"])
     if full:
-        ref = booking_key(trip.get("booking_ref"))
+        legs = itinerary.legs_of(trip, db.list_trips())
         out["booking_legs"] = [
             {k: t.get(k) for k in ("id", "kind", "code", "dep_code", "arr_code", "dep_name", "arr_name", "arr_city",
                                    "sched_dep", "dep_tz")}
-            for t in db.list_trips() if ref and t["id"] != trip["id"] and booking_key(t.get("booking_ref")) == ref]
+            for t in legs if t["id"] != trip["id"]]
+        out["booking_issues"] = itinerary.issues(legs)
+        out["connection"] = itinerary.connections(trip, legs)
         out["reminders"] = db.rows("SELECT * FROM reminders WHERE trip_id=? ORDER BY due", (trip["id"],))
         for r in out["reminders"]:
             if r["auto"]:
@@ -371,8 +379,7 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
     return out
 
 
-def booking_key(ref: str | None) -> str:
-    return "".join((ref or "").split()).upper()
+booking_key = itinerary.booking_key
 
 
 def track_url(trip: dict, lv: dict | None) -> str | None:
@@ -472,6 +479,7 @@ def get_trip(tid: int):
 
 
 class TripPatch(BaseModel):
+    number: str | None = Field(default=None, max_length=12)
     booking_ref: str | None = Field(default=None, max_length=40)
     seat: str | None = Field(default=None, max_length=20)
     notes: str | None = Field(default=None, max_length=2000)
@@ -493,6 +501,19 @@ async def update_trip(tid: int, body: TripPatch):
     for f in ("booking_ref", "seat", "notes"):
         if getattr(body, f) is not None:
             patch[f] = getattr(body, f).strip() or None
+    if body.number is not None and trip["kind"] in ("flight", "it_rail"):
+        if trip["kind"] == "flight":
+            key = refdata.flight_key(body.number)
+            if not key:
+                raise ValueError(itinerary.booking_hint(body.number, db.list_trips())
+                                 or "That doesn't look like a flight number (e.g. FR8346, BA2490).")
+        else:
+            key = italy.digits(body.number)
+            if not key:
+                raise ValueError("Enter the train number (e.g. 9580).")
+        if key != trip.get("code"):
+            patch["code"] = key
+            db.merge_options(tid, {"verdict": None})
     if body.checklist is not None:
         patch["checklist"] = _clean_checklist(body.checklist)
     if body.stay:
@@ -560,7 +581,12 @@ async def trip_routes(tid: int, refresh: bool = False):
     trip = db.get_trip(tid)
     if not trip:
         raise HTTPException(404, "Trip not found")
-    onward = await routing.ways_from_arrival(trip, refresh=refresh, live=live.get_cached(tid))
+    conn = itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))
+    if conn["after"]:
+        onward = {"from": trip.get("arr_name") or trip.get("arr_code"), "routes": [], "note": None,
+                  "connection": conn["after"]}
+    else:
+        onward = await routing.ways_from_arrival(trip, refresh=refresh, live=live.get_cached(tid))
     # Where to head for at the start: the airport's own station or stop (not its runway reference point), or the station.
     departure = None
     if trip.get("dep_lat") is not None and trip.get("dep_lon") is not None:
