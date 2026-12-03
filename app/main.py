@@ -17,8 +17,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import booking, config, db, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats
-from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, tfl, transitous, viaggiatreno
+from . import booking, config, db, italy, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats
+from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, rfi, tfl, transitous
 from .providers.http import ProviderError, aclose, request
 from .util import haversine_km, iso, local_to_utc, now_utc, parse_dt, tz
 
@@ -87,7 +87,7 @@ def get_config():
                             "cap": config.AERODATABOX_MAX_UNITS, "via": config.AERODATABOX_VIA},
             "hsp": {"configured": hsp.configured(), "calls": db.get_usage("hsp")["calls"]},
             "ldb": {"configured": ldb.configured(), "calls": db.get_usage("ldb")["calls"]},
-            "viaggiatreno": {"configured": viaggiatreno.configured(), "calls": db.get_usage("viaggiatreno")["calls"]},
+            "rfi": {"configured": rfi.configured(), "calls": db.get_usage("rfi")["calls"]},
             "tfl": {"configured": True, "app_key": bool(config.TFL_APP_KEY), "calls": db.get_usage("tfl")["calls"]},
             "transitous": {"configured": transitous.configured(), "calls": db.get_usage("transitous")["calls"]},
             "ntfy": {"configured": ntfy.configured(), "topic": config.NTFY_TOPIC, "calls": db.get_usage("ntfy")["calls"]},
@@ -185,6 +185,16 @@ def search_stations(q: str = Query(min_length=1, max_length=60)):
     return {"results": refdata.search_stations(q)}
 
 
+@app.get("/api/search/it-stations")
+async def search_it_stations(q: str = Query(min_length=2, max_length=60)):
+    if not transitous.configured():
+        return {"results": []}
+    try:
+        return {"results": await italy.search_stations(q)}
+    except ProviderError:
+        return {"results": []}
+
+
 @app.get("/api/search/airports")
 def search_airports(q: str = Query(min_length=2, max_length=60)):
     return {"results": refdata.search_airports(q)}
@@ -205,11 +215,13 @@ async def lookup_flight(body: FlightLookup):
 class TrainLookup(BaseModel):
     number: str = Field(min_length=1, max_length=8)
     date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    from_id: str | None = Field(default=None, max_length=80)
+    from_name: str | None = Field(default=None, max_length=80)
 
 
 @app.post("/api/lookup/it-train")
 async def lookup_it_train(body: TrainLookup):
-    return await lookup.lookup_it_train(body.number, body.date)
+    return await lookup.lookup_it_train(body.number, body.date, body.from_id, body.from_name)
 
 
 class BookingText(BaseModel):
@@ -244,6 +256,15 @@ class Stay(BaseModel):
     lon: float
 
 
+class ItStop(BaseModel):
+    name: str = Field(max_length=80)
+    code: str | None = Field(default=None, max_length=80)
+    lat: float | None = None
+    lon: float | None = None
+    arr: str | None = Field(default=None, max_length=40)
+    dep: str | None = Field(default=None, max_length=40)
+
+
 class TripIn(BaseModel):
     kind: Literal["flight", "uk_rail", "it_rail"]
     date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
@@ -257,8 +278,11 @@ class TripIn(BaseModel):
     origin_name: str | None = Field(default=None, max_length=80)
     dep_name: str | None = Field(default=None, max_length=80)
     arr_name: str | None = Field(default=None, max_length=80)
-    dep_code: str | None = Field(default=None, max_length=12)
-    arr_code: str | None = Field(default=None, max_length=12)
+    dep_code: str | None = Field(default=None, max_length=80)
+    arr_code: str | None = Field(default=None, max_length=80)
+    trip_id: str | None = Field(default=None, max_length=200)
+    stops: list[ItStop] | None = Field(default=None, max_length=150)
+    operator: str | None = Field(default=None, max_length=40)
     booking_ref: str | None = Field(default=None, max_length=40)
     seat: str | None = Field(default=None, max_length=20)
     notes: str | None = Field(default=None, max_length=2000)
@@ -295,10 +319,11 @@ async def _build_trip(body: TripIn) -> dict:
             raise ValueError("From, to and departure time are needed.")
         trip = lookup.uk_train(body.dep, body.arr, body.date, body.dep_time, body.arr_time)
     else:
-        if not (body.number and body.origin_code and body.dep_name and body.arr_name and body.dep_time):
-            raise ValueError("Train number, origin, your stations and departure time are needed.")
-        trip = await lookup.it_train(body.number, body.date, body.origin_code, body.origin_name or "", body.dep_name,
-                                     body.arr_name, body.dep_time, body.arr_time, body.dep_code, body.arr_code)
+        if not (body.number and body.dep_name and body.arr_name and body.dep_time):
+            raise ValueError("Train number, your stations and departure time are needed.")
+        trip = await lookup.it_train(body.number, body.date, body.dep_name, body.arr_name, body.dep_time, body.arr_time,
+                                     body.dep_code, body.arr_code, body.trip_id,
+                                     [x.model_dump() for x in body.stops] if body.stops else None, body.operator)
     trip.update({"booking_ref": body.booking_ref, "seat": body.seat, "notes": body.notes})
     if body.stay:
         trip.update({"stay_name": body.stay.name, "stay_lat": body.stay.lat, "stay_lon": body.stay.lon})
@@ -351,7 +376,7 @@ def booking_key(ref: str | None) -> str:
 
 
 def track_url(trip: dict, lv: dict | None) -> str | None:
-    """Where to follow the trip live outside the app: FlightAware for flights, a live board for UK trains."""
+    """Where to follow the trip live outside the app: FlightAware for flights, a station board for trains."""
     if trip["kind"] == "flight":
         if lv and lv.get("fa_id"):
             return f"https://www.flightaware.com/live/flight/id/{quote(lv['fa_id'], safe='')}"
@@ -359,6 +384,10 @@ def track_url(trip: dict, lv: dict | None) -> str | None:
         return f"https://www.flightaware.com/live/flight/{quote(ident, safe='')}" if ident else None
     if trip["kind"] == "uk_rail" and trip.get("dep_code"):
         return f"https://traintimes.org.uk/live/{quote(trip['dep_code'].lower(), safe='')}"
+    if trip["kind"] == "it_rail":  # the station screen: where you get on, then where you get off
+        left = bool(lv and lv.get("dep_act"))
+        p = rfi.place_cached(trip.get("arr_name") if left else trip.get("dep_name"))
+        return rfi.monitor_url(p[0], arrivals=left) if p else None
     return None
 
 
@@ -642,10 +671,16 @@ async def debug(provider: str, req: Request):
         return await hsp.service_details(q["rid"])
     if provider == "ldb":
         return await ldb.board(q["crs"], q.get("to"))
-    if provider == "viaggiatreno":
-        if q.get("origin"):
-            return await viaggiatreno.andamento(q["origin"], q["number"], q["date"]) or {}
-        return {"autocomplete": await viaggiatreno.autocomplete(q["number"])}
+    if provider == "rfi":
+        p = await rfi.place(q["station"])
+        if not p:
+            raise HTTPException(404, "station not in RFI's list")
+        rows = await rfi.board(p[0], q.get("arrivals") in ("1", "true"))
+        if q.get("number"):
+            rows = [r for r in [rfi.find(rows, q["number"])] if r]
+        return {"place": p, "rows": rows}
+    if provider == "it-train":
+        return await lookup.lookup_it_train(q["number"], q["date"], q.get("from_id"), q.get("from"))
     if provider == "tfl":
         f, t = q["from"].split(","), q["to"].split(",")
         return {"journeys": await tfl.journeys(f[0], f[1], t[0], t[1], now_utc())}

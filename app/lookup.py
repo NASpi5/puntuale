@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from . import refdata
-from .providers import aerodatabox, flightaware, transitous, viaggiatreno
+from . import italy, refdata
+from .providers import aerodatabox, flightaware, rfi, transitous
 from .providers.http import ProviderError
-from .util import iso, local_to_utc, now_utc, parse_dt, tz
+from .util import iso, local_to_utc, now_utc, parse_dt
 
 
 def _airport_fields(prefix: str, code: str | None, override: dict | None = None) -> dict:
@@ -107,35 +107,33 @@ def uk_train(dep_crs: str, arr_crs: str, day: str, dep_time: str, arr_time: str 
     }
 
 
-async def lookup_it_train(number: str, day: str) -> dict:
-    """Find the train's origin (and its stops, if it runs today) so you can pick where you get on and off."""
-    number = "".join(ch for ch in (number or "") if ch.isdigit())
+async def lookup_it_train(number: str, day: str, from_id: str | None = None, from_name: str | None = None) -> dict:
+    """Find the train by its number at the station where you get on, with all its stops, so you can pick
+    where you get off."""
+    number = italy.digits(number)
     if not number:
         return {"candidates": [], "error": "Enter the train number (e.g. 9580)."}
+    if not transitous.configured():
+        return {"candidates": [], "error": "Looking trains up needs Transitous (TRANSITOUS_CONTACT). "
+                                          "Type your stations and times instead."}
     try:
-        origins = await viaggiatreno.autocomplete(number)
+        if not from_id and from_name:
+            hits = await italy.search_stations(from_name)
+            from_id = hits[0]["id"] if hits else None
+        if not from_id:
+            return {"candidates": [], "error": "Pick the station where you get on from the suggestions."}
+        cand = await italy.find_train(number, day, from_id)
     except ProviderError as exc:
-        return {"candidates": [], "error": f"ViaggiaTreno: {exc.message}"}
-    out = []
-    today = now_utc().astimezone(tz("Europe/Rome")).date().isoformat()
-    for o in origins[:4]:
-        stops = []
-        if o.get("origin_code"):
-            try:
-                data = await viaggiatreno.andamento(o["origin_code"], number, today)
-                if data:
-                    stops = viaggiatreno.stops(data)
-            except ProviderError:
-                pass
-        out.append({**o, "stops": stops, "day": day})
-    err = None if out else "Train not found. Check the number on your ticket."
-    if out and not any(c["stops"] for c in out):
-        err = "Found the train, but it isn't running today so its stops aren't available: type your stations."
-    return {"candidates": out, "error": err}
+        return {"candidates": [], "error": f"Transitous: {exc.message}"}
+    if not cand:
+        return {"candidates": [], "error": f"Train {number} doesn't call there that day in the timetable. Check the "
+                                          "number and station, or type your stations and times (Italo isn't in it)."}
+    return {"candidates": [cand], "error": None}
 
 
-async def it_train(number: str, day: str, origin_code: str, origin_name: str, dep_name: str, arr_name: str,
-                   dep_time: str, arr_time: str | None, dep_code: str | None = None, arr_code: str | None = None) -> dict:
+async def it_train(number: str, day: str, dep_name: str, arr_name: str, dep_time: str, arr_time: str | None,
+                   dep_code: str | None = None, arr_code: str | None = None, trip_id: str | None = None,
+                   stops: list[dict] | None = None, operator: str | None = None) -> dict:
     sched_dep = local_to_utc(day, dep_time, "Europe/Rome")
     sched_arr = None
     if arr_time:
@@ -143,23 +141,33 @@ async def it_train(number: str, day: str, origin_code: str, origin_name: str, de
         if sched_arr < sched_dep:
             sched_arr += timedelta(days=1)
     trip = {
-        "kind": "it_rail", "code": "".join(ch for ch in number if ch.isdigit()),
-        "vt_origin_code": origin_code, "vt_origin_name": origin_name,
-        "dep_code": dep_code, "dep_name": dep_name.title(), "dep_city": None, "dep_country": "IT", "dep_tz": "Europe/Rome",
-        "arr_code": arr_code, "arr_name": arr_name.title(), "arr_city": None, "arr_country": "IT", "arr_tz": "Europe/Rome",
+        "kind": "it_rail", "code": italy.digits(number), "operator": (operator or "").strip()[:40] or None,
+        "vt_origin_code": None, "vt_origin_name": None,
+        "dep_code": dep_code, "dep_name": italy.pretty(dep_name), "dep_city": None, "dep_country": "IT", "dep_tz": "Europe/Rome",
+        "arr_code": arr_code, "arr_name": italy.pretty(arr_name), "arr_city": None, "arr_country": "IT", "arr_tz": "Europe/Rome",
         "dep_lat": None, "dep_lon": None, "arr_lat": None, "arr_lon": None,
         "sched_dep": iso(sched_dep), "sched_arr": iso(sched_arr), "local_date": day,
+        "options": {},
     }
-    # Station coordinates for routing (ViaggiaTreno has none): ask Transitous, biased to Italy.
+    mine = italy.your_stops(stops, dep_name, arr_name, dep_code, arr_code)
+    if mine:
+        trip["options"] = {"it": {"trip_id": trip_id, "stops": mine}}
+    by_name = {rfi.norm(s.get("name")): s for s in stops or []}
+    for prefix, name in (("dep", dep_name), ("arr", arr_name)):
+        s = by_name.get(rfi.norm(name))
+        if s and s.get("lat") is not None:
+            trip[f"{prefix}_lat"], trip[f"{prefix}_lon"] = s["lat"], s["lon"]
+    # Station coordinates for routing when the timetable didn't give them: ask Transitous, biased to Italy.
     if transitous.configured():
         for prefix, name in (("dep", dep_name), ("arr", arr_name)):
+            if trip[f"{prefix}_lat"] is not None:
+                continue
             try:
-                hits = await transitous.geocode(f"{name}", near=(41.9, 12.5), place_type="STOP", limit=3)
+                hits = await italy.search_stations(name)
             except ProviderError:
                 hits = []
-            hit = next((h for h in hits if h.get("country") in (None, "IT")), None)
-            if hit:
-                trip[f"{prefix}_lat"], trip[f"{prefix}_lon"] = hit["lat"], hit["lon"]
+            if hits and hits[0].get("lat") is not None:
+                trip[f"{prefix}_lat"], trip[f"{prefix}_lon"] = hits[0]["lat"], hits[0]["lon"]
     return trip
 
 

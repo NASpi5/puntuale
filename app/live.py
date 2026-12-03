@@ -5,8 +5,8 @@ import json
 import logging
 from datetime import timedelta
 
-from . import db, refdata
-from .providers import aerodatabox, flightaware, ldb, viaggiatreno
+from . import db, italy, refdata
+from .providers import aerodatabox, flightaware, ldb
 from .providers.http import NotConfigured, ProviderError
 from .util import iso, minutes_between, now_utc, parse_dt, tz
 
@@ -26,7 +26,8 @@ def window(trip: dict, now=None) -> tuple[bool, int]:
         return inside, cadence
     if trip["kind"] == "uk_rail":
         return dep - timedelta(minutes=110) <= now <= max(dep + timedelta(minutes=60), arr + timedelta(minutes=15)), 300
-    return dep - timedelta(minutes=90) <= now <= arr + timedelta(minutes=45), 300
+    # Italian trains: until it's in (late ones too); once it has arrived a poll reads nothing.
+    return dep - timedelta(minutes=90) <= now <= arr + timedelta(hours=3), 300
 
 
 def get_cached(trip_id: int) -> dict | None:
@@ -146,31 +147,7 @@ async def _poll_uk(trip: dict) -> dict:
 
 
 async def _poll_it(trip: dict) -> dict:
-    data = await viaggiatreno.andamento(trip["vt_origin_code"], trip["code"], trip["local_date"])
-    if not data:
-        return {"source": "viaggiatreno", "found": False, "status": "Not running yet"}
-    run = viaggiatreno.parse_run(data, trip["local_date"], trip.get("dep_code"), trip.get("dep_name"),
-                                 trip.get("arr_code"), trip.get("arr_name"))
-    viaggiatreno.record(run, f"IT{trip['code']}")
-    delay = run["delay_now"]
-    if run["cancelled"]:
-        status = "Cancelled"
-    elif run["not_departed"]:
-        status = "Not departed yet"
-    elif delay:
-        status = f"Running {delay} min late" + (f" · last seen {run['last_seen'].title()}" if run.get("last_seen") else "")
-    else:
-        status = "On time"
-    return {
-        "source": "viaggiatreno", "found": True, "status": status, "cancelled": run["cancelled"],
-        "dep_sched": run["sched_dep"], "dep_act": run["act_dep"],
-        "dep_est": run["act_dep"] or (iso(parse_dt(run["sched_dep"]) + timedelta(minutes=delay or 0)) if run["sched_dep"] else None),
-        "arr_sched": run["sched_arr"], "arr_act": run["act_arr"],
-        "arr_est": run["act_arr"] or (iso(parse_dt(run["sched_arr"]) + timedelta(minutes=delay or 0)) if run["sched_arr"] else None),
-        "dep_delay_now": run["dep_delay"] if run["act_dep"] else float(delay or 0),
-        "arr_delay_now": run["arr_delay"] if run["act_arr"] else float(delay or 0),
-        "platform": run["platform"], "platform_changed": run["platform_changed"],
-    }
+    return await italy.live_status(trip, get_cached(trip["id"]))
 
 
 def diff_alerts(trip: dict, live: dict, state: dict, settings: dict) -> tuple[list[dict], dict]:

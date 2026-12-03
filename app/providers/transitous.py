@@ -70,6 +70,46 @@ async def plan(f_lat, f_lon, t_lat, t_lon, when_utc: datetime, arrive_by: bool =
     raise last_err or ProviderError(PROVIDER, "no compatible /plan endpoint found")
 
 
+# ---------------------------------------------------------------- timetables (Italian trains)
+
+RAIL_MODES = "HIGHSPEED_RAIL,LONG_DISTANCE,NIGHT_RAIL,REGIONAL_FAST_RAIL,REGIONAL_RAIL,SUBURBAN,RAIL"
+_versions: dict[str, int] = {}
+
+
+async def _get_versioned(endpoint: str, params: dict) -> dict:
+    """GET /api/v{n}/{endpoint}, newest version first; remembers the one that answered."""
+    if not configured():
+        raise NotConfigured(PROVIDER, "TRANSITOUS_CONTACT not set")
+    known = _versions.get(endpoint)
+    last_err: ProviderError | None = None
+    for v in ((known,) if known else PLAN_VERSIONS):
+        try:
+            resp = await request(PROVIDER, "GET", f"{config.TRANSITOUS_URL}/api/v{v}/{endpoint}", params=params,
+                                 headers=_headers(), retries=1)
+        except ProviderError as exc:
+            last_err = exc
+            if exc.status == 404:
+                continue
+            raise
+        _versions[endpoint] = v
+        db.add_usage(PROVIDER, 1, 0)
+        return resp.json() or {}
+    raise last_err or ProviderError(PROVIDER, f"no compatible /{endpoint} endpoint found")
+
+
+async def stoptimes(stop_id: str, when_utc: datetime, window_s: int, arrive_by: bool = False) -> list[dict]:
+    """Rail departures (or arrivals) at a stop from when_utc, for window_s seconds."""
+    data = await _get_versioned("stoptimes", {
+        "stopId": stop_id, "time": iso(when_utc), "window": str(window_s), "n": "1",
+        "arriveBy": "true" if arrive_by else "false", "mode": RAIL_MODES})
+    return data.get("stopTimes") or []
+
+
+async def trip(trip_id: str) -> dict:
+    """One run of a train with all its stops (and real-time times where Transitous has them)."""
+    return await _get_versioned("trip", {"tripId": trip_id})
+
+
 async def geocode(text: str, near: tuple[float, float] | None = None, place_type: str | None = None,
                   limit: int = 6) -> list[dict]:
     if not configured():

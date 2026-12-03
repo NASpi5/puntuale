@@ -177,6 +177,10 @@ function liveStatus(l, kind) {
   const late = Math.round(l.dep_delay_now || 0);
   if (l.cancelled) return { tone: "bad", text: "Cancelled" };
   if (l.arr_act) return { tone: "neutral", text: "Arrived" };
+  if (kind === "it_rail" && l.dep_act && l.status) {
+    const now = Math.round(l.arr_delay_now || 0);  // where it is now beats how it left
+    return { tone: now >= 15 ? "bad" : now >= 5 ? "warn" : "good", text: l.status };
+  }
   if (l.dep_act) return { tone: late >= 15 ? "warn" : "good", text: `${kind === "flight" ? "Departed" : "Left"} ${lateTxt(l.dep_delay_now)}` };
   if (late >= 15) return { tone: "bad", text: `Delayed ${late} min` };
   if (late >= 5) return { tone: "warn", text: `Delayed ${late} min` };
@@ -340,6 +344,8 @@ const stationFetch = async (q) => (await api(`/search/stations?q=${encodeURIComp
 const stationRender = (s) => `<span class="code">${esc(s.crs)}</span><span>${esc(s.name)}</span>`;
 const airportFetch = async (q) => (await api(`/search/airports?q=${encodeURIComponent(q)}`)).results;
 const airportRender = (a) => `<span class="code">${esc(a.iata)}</span><span>${esc(a.name)}<br><span class="small muted">${esc(a.city)} · ${esc(a.country)}</span></span>`;
+const itStationFetch = async (q) => (q.trim().length < 2 ? [] : (await api(`/search/it-stations?q=${encodeURIComponent(q)}`)).results);
+const itStationRender = (s) => `<span>${ic("train", "sm")}</span><span>${esc(s.name)}${s.area ? `<br><span class="small muted">${esc(s.area)}</span>` : ""}</span>`;
 const placeFetch = async (q) => (await api(`/search/places?q=${encodeURIComponent(q)}`)).results;
 const placeRender = (p) => `<span>${ic("pin", "sm")}</span><span>${esc(p.name)}<br><span class="small muted">${esc(p.area || p.type || "")}</span></span>`;
 
@@ -558,37 +564,46 @@ function formIt() {
   const f = $("#form");
   f.innerHTML = `<div class="row"><label class="f">Train number<input class="in" id="i-num" placeholder="9580" inputmode="numeric" autocomplete="off"></label>
     <label class="f">Date<input class="in" type="date" id="i-date" value="${todayIso()}"></label></div>
+    <label class="f">Get on at<div class="typeahead"><input class="in" id="i-board" placeholder="Bari Centrale" autocomplete="off"></div></label>
     <div class="actions"><button class="btn" id="i-find">Find train</button></div>
     <div id="i-res"></div>${extrasHtml("it_rail")}`;
   let pickState = null;
+  const board = $("#i-board");
+  const pickInto = (el) => (s) => { el.value = s.name; el.dataset.code = s.id; };
+  typeahead(board, itStationFetch, itStationRender, pickInto(board));
+  const manual = (msg) => {
+    pickState = { cand: null };
+    $("#i-res").innerHTML = `${msg ? `<p class="note">${esc(msg)}</p>` : ""}
+      <label class="f">Get off at<div class="typeahead"><input class="in" id="i-to-t" placeholder="Taranto" autocomplete="off"></div></label>
+      <div class="row"><label class="f">Departs<input class="in" type="time" id="i-dt"></label><label class="f">Arrives<input class="in" type="time" id="i-at"></label></div>`;
+    typeahead($("#i-to-t"), itStationFetch, itStationRender, pickInto($("#i-to-t")));
+    showExtras();
+  };
   $("#i-find").addEventListener("click", async (e) => {
     const btn = e.currentTarget, num = $("#i-num").value.trim(), day = $("#i-date").value;
     if (!num) { toast("Enter the train number."); return; }
+    if (!board.value.trim()) { toast("Enter the station where you get on."); return; }
     btn.disabled = true; btn.textContent = "Looking…";
     try {
-      const res = await api("/lookup/it-train", { method: "POST", body: { number: num, date: day } });
-      const box = $("#i-res");
-      if (!res.candidates.length) { box.innerHTML = `<p class="err">${esc(res.error || "Not found.")}</p>`; }
+      const res = await api("/lookup/it-train", { method: "POST", body: { number: num, date: day,
+        from_id: board.dataset.code || null, from_name: board.value.trim() } });
+      if (!res.candidates.length) manual(res.error || "Not found.");
       else {
         const c = res.candidates[0];
         pickState = { cand: c };
-        const opts = (c.stops || []).map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join("");
-        box.innerHTML = `<p class="note">Train ${esc(c.number)} from ${esc(c.origin_name)}${res.candidates.length > 1 ? ` (${res.candidates.length} matches, using the first)` : ""}.</p>
-          ${c.stops && c.stops.length ? `<div class="row"><label class="f">Get on at<select class="in" id="i-from">${opts}</select></label>
-            <label class="f">Get off at<select class="in" id="i-to">${opts}</select></label></div>` :
-            `<div class="row"><label class="f">Get on at<input class="in" id="i-from-t" placeholder="Bari Centrale"></label>
-            <label class="f">Get off at<input class="in" id="i-to-t" placeholder="Taranto"></label></div>`}
-          <div class="row"><label class="f">Departs<input class="in" type="time" id="i-dt"></label><label class="f">Arrives<input class="in" type="time" id="i-at"></label></div>
-          ${res.error ? `<p class="note">${esc(res.error)}</p>` : ""}`;
-        if (c.stops && c.stops.length) {
-          $("#i-to").value = String(c.stops.length - 1);
-          const sync = () => {
-            const a = c.stops[+$("#i-from").value], b = c.stops[+$("#i-to").value];
-            if (a && a.dep) $("#i-dt").value = localParts(a.dep, "Europe/Rome").time;
-            if (b && b.arr) $("#i-at").value = localParts(b.arr, "Europe/Rome").time;
-          };
-          $("#i-from").addEventListener("change", sync); $("#i-to").addEventListener("change", sync); sync();
-        }
+        const opts = c.stops.map((s, i) => `<option value="${i}">${esc(s.name)}${s.dep || s.arr ? `, ${fTime(s.dep || s.arr, "Europe/Rome")}` : ""}</option>`).join("");
+        $("#i-res").innerHTML = `<p class="note">${esc(c.name)}${c.operator ? `, ${esc(c.operator)}` : ""}: ${esc(c.origin_name)} to ${esc(c.destination)}.</p>
+          <div class="row"><label class="f">Get on at<select class="in" id="i-from">${opts}</select></label>
+          <label class="f">Get off at<select class="in" id="i-to">${opts}</select></label></div>
+          <div class="row"><label class="f">Departs<input class="in" type="time" id="i-dt"></label><label class="f">Arrives<input class="in" type="time" id="i-at"></label></div>`;
+        $("#i-from").value = String(c.board_index || 0);
+        $("#i-to").value = String(c.stops.length - 1);
+        const sync = () => {
+          const a = c.stops[+$("#i-from").value], b = c.stops[+$("#i-to").value];
+          if (a && a.dep) $("#i-dt").value = localParts(a.dep, "Europe/Rome").time;
+          if (b && b.arr) $("#i-at").value = localParts(b.arr, "Europe/Rome").time;
+        };
+        $("#i-from").addEventListener("change", sync); $("#i-to").addEventListener("change", sync); sync();
         showExtras();
       }
     } catch (err) { toast(err.message); }
@@ -597,14 +612,20 @@ function formIt() {
   bindExtras(async () => {
     if (!pickState) throw new Error("Find the train first.");
     const c = pickState.cand;
-    let depName, arrName, depCode = null, arrCode = null;
-    if (c.stops && c.stops.length) {
-      const a = c.stops[+$("#i-from").value], b = c.stops[+$("#i-to").value];
-      depName = a.name; arrName = b.name; depCode = a.code; arrCode = b.code;
-    } else { depName = $("#i-from-t").value.trim(); arrName = $("#i-to-t").value.trim(); }
+    let depName, arrName, depCode, arrCode;
+    if (c) {
+      const i = +$("#i-from").value, j = +$("#i-to").value;
+      if (j <= i) throw new Error("Pick a stop after the one where you get on.");
+      depName = c.stops[i].name; arrName = c.stops[j].name; depCode = c.stops[i].code; arrCode = c.stops[j].code;
+    } else {
+      depName = board.value.trim(); arrName = $("#i-to-t").value.trim();
+      depCode = board.dataset.code || null; arrCode = $("#i-to-t").dataset.code || null;
+      if (!arrName) throw new Error("Add the station where you get off.");
+    }
     if (!$("#i-dt").value) throw new Error("Add the departure time.");
-    return api("/trips", { method: "POST", body: { kind: "it_rail", date: $("#i-date").value, number: c.number,
-      origin_code: c.origin_code, origin_name: c.origin_name, dep_name: depName, arr_name: arrName, dep_code: depCode, arr_code: arrCode,
+    return api("/trips", { method: "POST", body: { kind: "it_rail", date: $("#i-date").value,
+      number: c ? c.number : $("#i-num").value.trim(), dep_name: depName, arr_name: arrName, dep_code: depCode, arr_code: arrCode,
+      trip_id: c ? c.trip_id : null, stops: c ? c.stops : null, operator: c ? c.operator : null,
       dep_time: $("#i-dt").value, arr_time: $("#i-at").value || null, ...collectExtras() } });
   });
 }
@@ -710,7 +731,7 @@ function pass(t) {
   </article>`;
 }
 
-const TRACK_LABEL = { flight: "Track on FlightAware", uk_rail: "Live departures", it_rail: "" };
+const TRACK_LABEL = { flight: "Track on FlightAware", uk_rail: "Live departures", it_rail: "Station board" };
 const LIVE_LEAD = { flight: "4 h", uk_rail: "2 h", it_rail: "90 min" };
 
 function trackLink(t, url) {
@@ -739,9 +760,10 @@ function renderLive(d, t) {
   const cells = [];
   if (dep) cells.push(`<div><b>${fTime(dep, t.dep_tz)}</b><span>${l.dep_act ? "Left at" : "Expected to leave"}</span></div>`);
   if (arr) cells.push(`<div><b>${fTime(arr, t.arr_tz)}</b><span>${l.arr_act ? "Arrived at" : "Expected to arrive"}</span></div>`);
+  if (!flight && l.arr_platform) cells.push(`<div><b>${esc(l.arr_platform)}</b><span>Arrival platform</span></div>`);
   if (flight && l.terminal) cells.push(`<div><b>${esc(l.terminal)}</b><span>Terminal</span></div>`);
   if (flight && l.baggage) cells.push(`<div><b>${esc(l.baggage)}</b><span>Baggage belt</span></div>`);
-  const SOURCE = { flightaware: "FlightAware", aerodatabox: "AeroDataBox", ldb: "National Rail", viaggiatreno: "ViaggiaTreno" };
+  const SOURCE = { flightaware: "FlightAware", aerodatabox: "AeroDataBox", ldb: "National Rail", rfi: "RFI station boards", transitous: "Transitous" };
   const said = `Live${l.source ? ` from ${SOURCE[l.source] || l.source}` : ""}`;
   const src = l.fetched_at ? `updated ${fTime(l.fetched_at)}` : "";
   const hadMap = $("#c-map", el);
@@ -1075,9 +1097,9 @@ async function viewSettings() {
       ${prov("aerodatabox", "AeroDataBox", `${P.aerodatabox.units} of ${P.aerodatabox.cap || "∞"} units this month (${P.aerodatabox.via})`)}
       ${prov("hsp", "National Rail history (HSP)", `${P.hsp.calls} calls this month`)}
       ${prov("ldb", "National Rail live boards", `${P.ldb.calls} calls this month`)}
-      ${prov("viaggiatreno", "Trenitalia ViaggiaTreno", `${P.viaggiatreno.calls} calls this month`)}
+      ${prov("rfi", "RFI station boards (Italian trains, live)", `${P.rfi.calls} calls this month`)}
       ${prov("tfl", "TfL journey planner", P.tfl.app_key ? "With app key" : "No app key (lower rate limit)")}
-      ${prov("transitous", "Transitous routing", `${P.transitous.calls} calls this month`)}
+      ${prov("transitous", "Transitous routing and Italian timetables", `${P.transitous.calls} calls this month`)}
       <p class="note">Keys live in the .env file on the Pi, never in the app.</p></div>
 
     <div class="card"><h2>${ic("luggage")} Your data</h2>
@@ -1088,7 +1110,7 @@ async function viewSettings() {
     <div class="card"><h2>${ic("clock")} About</h2>
       <p class="small muted" style="margin-top:0">Puntuale ${esc(c.version)} · MIT licence. Rail data: National Rail Enquiries (Darwin/HSP, OGL). Journey planning powered by TfL Open Data and
       <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous</a> (© OpenStreetMap contributors). Airports: mwgg/Airports (MIT). GB stations: davwheat/uk-railway-stations (ODbL).
-      Flight data: FlightAware, AeroDataBox. Italian trains: ViaggiaTreno (unofficial). Destination photos: Wikimedia Commons contributors, credited on each trip.
+      Flight data: FlightAware, AeroDataBox. Italian trains: RFI station boards, timetables via Transitous. Destination photos: Wikimedia Commons contributors, credited on each trip.
       Typeface: Barlow by Jeremy Tribby (SIL Open Font License).</p>
       ${window.PuntualeApp ? `<div class="actions"><button class="btn tonal" id="a-server">Change server address</button></div>` : ""}</div>`;
 

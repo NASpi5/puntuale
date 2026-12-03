@@ -117,12 +117,13 @@ async def trip_stats(trip: dict, refresh: bool = False) -> dict:
         await _uk_rail_panels(trip, key, refresh, panels, errors, notes, today)
     else:
         obs = db.observations("it_rail", key, since_date=(today - timedelta(days=120)).isoformat())
-        p = panel_from_observations(obs, TRAIN_LIMIT, "Recorded by Puntuale", "viaggiatreno")
+        p = panel_from_observations(obs, TRAIN_LIMIT, "Recorded by Puntuale", "rfi")
         if p:
             panels.append(p)
         started = (trip.get("created_at") or "")[:10]
-        notes.append("Trenitalia publishes no delay history, so Puntuale records every run of this train "
-                     f"from the day you added it ({started}). The picture sharpens each day.")
+        notes.append("Italian railways publish no delay history, so Puntuale notes how late this train reaches "
+                     f"{trip.get('arr_name') or 'your station'} each day, from RFI's arrival board, starting from the day "
+                     f"you added it ({started}). The picture sharpens each day.")
     primary = pick_primary(panels)
     return {"key": key, "panels": panels, "primary": primary, "verdict": verdict(primary),
             "errors": errors, "notes": notes, "updated": iso(now_utc())}

@@ -33,6 +33,7 @@ UTC = timezone.utc
 class Mock:
     def __init__(self):
         self.calls: list[httpx.Request] = []
+        self.rfi_boards: dict = {}
         self.ntfy: list[dict] = []
         self.flight_day_offset = 0
         self.hsp_fail = False
@@ -143,22 +144,82 @@ class Mock:
                  {"locationName": "Tottenham Hale", "crs": "TOM", "st": "04:52", "et": "05:04"},
                  {"locationName": "Stansted Airport", "crs": "SSD", "st": "05:27", "et": "05:39"}]}]}]}
 
-    def vt_andamento(self, ts):
-        base = int(ts) + (7 * 60 + 5) * 60_000
-        m = 60_000
-        return {"numeroTreno": 2549, "origine": "BARI CENTRALE", "destinazione": "TARANTO", "ritardo": 7, "provvedimento": 0,
-                "subTitle": "", "nonPartito": False, "circolante": False, "stazioneUltimoRilevamento": "TARANTO",
-                "oraUltimoRilevamento": base + 90 * m,
-                "fermate": [
-                    {"stazione": "BARI CENTRALE", "id": "S11119", "tipoFermata": "P", "programmata": base, "effettiva": base + 2 * m,
-                     "partenza_teorica": base, "partenzaReale": base + 2 * m, "ritardoPartenza": 2,
-                     "binarioProgrammatoPartenzaDescrizione": "3", "binarioEffettivoPartenzaDescrizione": "4", "actualFermataType": 1},
-                    {"stazione": "GIOIA DEL COLLE", "id": "S11121", "tipoFermata": "F", "programmata": base + 40 * m,
-                     "arrivo_teorico": base + 40 * m, "arrivoReale": base + 45 * m, "partenza_teorica": base + 41 * m,
-                     "partenzaReale": base + 46 * m, "actualFermataType": 1},
-                    {"stazione": "TARANTO", "id": "S11126", "tipoFermata": "A", "programmata": base + 80 * m, "effettiva": base + 87 * m,
-                     "arrivo_teorico": base + 80 * m, "arrivoReale": base + 87 * m, "ritardoArrivo": 7, "actualFermataType": 1},
-                ]}
+    # --- Italian trains: Transitous timetable for REG 2549 Bari C. 07:05 -> Gioia 07:45 -> Taranto 08:25 ---
+    IT_STOPS = [("BARI CENTRALE", "it-trenitalia_11119", None, "07:05", 41.1178, 16.8703),
+                ("GIOIA DEL COLLE", "it-trenitalia_11505", "07:45", "07:46", 40.7997, 16.9236),
+                ("TARANTO", "it-trenitalia_11465", "08:25", None, 40.4823, 17.2154)]
+
+    @staticmethod
+    def rome_iso(day, hhmm):
+        from zoneinfo import ZoneInfo
+        if not hhmm:
+            return None
+        h, m = (int(x) for x in hhmm.split(":"))
+        dt = datetime.combine(day, datetime.min.time().replace(hour=h, minute=m), tzinfo=ZoneInfo("Europe/Rome"))
+        return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def it_place(self, day, i):
+        name, sid, arr, dep, lat, lon = self.IT_STOPS[i]
+        return {"name": name, "stopId": sid, "lat": lat, "lon": lon,
+                "scheduledArrival": self.rome_iso(day, arr), "arrival": self.rome_iso(day, arr),
+                "scheduledDeparture": self.rome_iso(day, dep), "departure": self.rome_iso(day, dep)}
+
+    def tr_stoptimes(self, params):
+        from zoneinfo import ZoneInfo
+        day = datetime.fromisoformat(params["time"].replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/Rome")).date()
+        trip_id = f"{day:%Y%m%d}_07:05_it-trenitalia_REG-2549"
+        other = {"place": {**self.it_place(day, 0), "scheduledDeparture": self.rome_iso(day, "06:40")},
+                 "mode": "REGIONAL_RAIL", "realTime": False, "headsign": "FOGGIA", "agencyName": "TRENITALIA",
+                 "tripId": f"{day:%Y%m%d}_06:40_it-trenitalia_REG-4300", "routeShortName": "REG",
+                 "tripShortName": "4300", "displayName": "REG 4300"}
+        ours = {"place": self.it_place(day, 0), "mode": "REGIONAL_RAIL", "realTime": False, "headsign": "TARANTO",
+                "agencyName": "TRENITALIA", "tripId": trip_id, "routeShortName": "REG", "tripShortName": "2549",
+                "displayName": "REG 2549"}
+        return {"stopTimes": [other, ours]}
+
+    def tr_trip(self, trip_id):
+        day = datetime.strptime(trip_id[:8], "%Y%m%d").date()
+        return {"legs": [{"tripId": trip_id, "mode": "REGIONAL_RAIL", "realTime": False, "displayName": "REG 2549",
+                          "from": self.it_place(day, 0), "intermediateStops": [self.it_place(day, 1)],
+                          "to": self.it_place(day, 2)}]}
+
+    # --- RFI station boards ---
+    RFI_STATIONS = [("595", "BARI CENTRALE"), ("1500", "GIOIA DEL COLLE"), ("2700", "TARANTO"),
+                    ("1325", "FIRENZE SANTA MARIA NOVELLA"), ("1122", "CIVITANOVA MARCHE-MONTEGRANARO"),
+                    ("2345", "RHO"), ("3098", "RHO FIERA"), ("3182", "TRIESTE AIRPORT"), ("2331", "REGGIO EMILIA"),
+                    ("4054", "REGGIO EMILIA AV MEDIOPADANA"), ("942", "BOLOGNA C.LE/AV"), ("683", "BOLOGNA CENTRALE"),
+                    ("2489", "S.DONA' DI PIAVE-JESOLO"), ("2487", "S.DONATO MILANESE"), ("1336", "FORLI'")] + [
+                       (str(9000 + i), f"STAZIONE {i}") for i in range(60)]
+
+    def rfi_home(self):
+        opts = "".join(f'<option value="{pid}">{name}</option>' for pid, name in self.RFI_STATIONS)
+        return (f'<html><body><form action="/ArriviPartenze/ArrivalsDepartures/Monitor">'
+                f'<select id="PlaceId" name="PlaceId">{opts}</select></form></body></html>')
+
+    @staticmethod
+    def rfi_row(num, station, hhmm, delay="", platform="", now=False, arrivals=False, operator="TRENITALIA",
+                cat="REG", note="", day="20261208"):
+        lamp = '<img class="exlampeggio" alt="Si" src="/ArriviPartenze/Resources/Images/LampeggioGold.png">' if now else ""
+        flag = "HInArrivo" if arrivals else "HInPartenza"
+        return f"""<tr id="{num}" name="treno" class="row yellowRow">
+          <td id="RVettore" headers="HVettore" scope="row" class="Vettore_classtd"><img alt="{operator}" class="logoCliente" src="data:image/gif;base64,R0lGOD"></td>
+          <td id="RCategoria" headers="HCategoria"><img alt="Categoria {cat}" class="logoCategoria" src="data:image/gif;base64,R0lGOD"></td>
+          <td id="RTreno" headers="HTreno">{num}</td>
+          <td id="RStazione" headers="HStazione"><div> {station} </div></td>
+          <td id="ROrario" headers="HOrario">{hhmm}</td>
+          <td id="RRitardo" headers="HRitardo">{delay}</td>
+          <td id="RBinario" headers="HBinario"><div> {platform} </div></td>
+          <td id="RExLampeggio" headers="{flag}">{lamp}</td>
+          <td id="RDettagli" headers="HDettagli"><button id="btn_{day}10{num}" class="ApriFermateSuccessive" onclick="x()">
+            <img class="infologo" alt="Maggiori informazioni treno {num}" src="/i.png"></button>
+            <div class="popup"><table><tr><td>Treno {num}</td></tr><tr><td>Fermate successive FERMA A: X (10:00)</td></tr></table>
+            <p>Informazioni</p><p>{note}</p></div></td>
+        </tr>"""
+
+    def rfi_monitor(self, params):
+        rows = self.rfi_boards.get((params.get("placeId"), "a" if params.get("arrivals") == "True" else "d"), [])
+        return (f'<html><body><table class="monitors" id="monitor" aria-label="testo"><tr><th id="HTreno">Treno</th></tr>'
+                f'{"".join(rows)}</table></body></html>')
 
     def tfl(self, request=None):
         # Imitate the planner: arrive 13 min before an "Arriving" time, or leave 5 min after a "Departing" one.
@@ -271,20 +332,32 @@ class Mock:
             if "/GetDepBoardWithDetails/" in path:
                 assert request.headers.get("x-apikey") == "ldb-test"
                 return httpx.Response(200, json=self.ldb_board())
-        if host == "www.viaggiatreno.it":
-            if "cercaNumeroTrenoTrenoAutocomplete" in path:
-                return httpx.Response(200, text="2549 - BARI CENTRALE - 26/11/26|2549-S11119-1764111600000\n")
-            m = re.search(r"andamentoTreno/(S\d+)/(\d+)/(\d+)$", path)
-            if m:
-                return httpx.Response(200, json=self.vt_andamento(m.group(3)))
+        if host == "iechub.rfi.it":
+            if path.endswith("/Home"):
+                return httpx.Response(200, text=self.rfi_home())
+            if path.endswith("/Monitor"):
+                return httpx.Response(200, text=self.rfi_monitor(request.url.params))
         if host == "api.tfl.gov.uk":
             return httpx.Response(200, json=self.tfl(request))
         if host == "api.transitous.org":
             assert "puntuale" in request.headers.get("User-Agent", "").lower()
-            if path == "/api/v7/plan":
+            if path.startswith("/api/v7/"):
                 return httpx.Response(404, text="not found")
+            if path == "/api/v6/stoptimes":
+                return httpx.Response(200, json=self.tr_stoptimes(request.url.params))
+            if path == "/api/v6/trip":
+                return httpx.Response(200, json=self.tr_trip(request.url.params["tripId"]))
             if path == "/api/v6/plan":
                 return httpx.Response(200, json=self.transitous_plan())
+            if path == "/api/v1/geocode" and request.url.params.get("type") == "STOP" and \
+                    request.url.params.get("text", "").lower() in ("bari centrale", "taranto"):
+                i = 2 if request.url.params["text"].lower() == "taranto" else 0
+                name, sid, _a, _d, lat, lon = self.IT_STOPS[i]
+                return httpx.Response(200, json=[
+                    {"type": "STOP", "name": name, "id": f"{sid}:station", "lat": lat, "lon": lon, "tokens": [],
+                     "areas": [{"name": "Puglia"}], "score": 1, "country": "IT", "modes": ["REGIONAL_RAIL", "HIGHSPEED_RAIL"]},
+                    {"type": "STOP", "name": f"{name} (bus)", "id": "it-bus_1", "lat": lat, "lon": lon, "tokens": [],
+                     "areas": [], "score": 0.5, "country": "IT", "modes": ["BUS"]}])
             if path == "/api/v1/geocode":
                 return httpx.Response(200, json=[{"type": "PLACE", "name": "Bari", "id": "x", "lat": 41.1171, "lon": 16.8719,
                                                   "tokens": [], "areas": [{"name": "Puglia"}], "score": 1, "country": "IT"}])
@@ -310,6 +383,7 @@ def mock():
     hsp.MIN_INTERVAL_S = 0
     hsp._lock = None
     transitous._plan_version[0] = None
+    transitous._versions.clear()
     yield m
     h._client = None
 

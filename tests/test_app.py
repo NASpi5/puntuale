@@ -198,23 +198,155 @@ def test_hsp_gateway_errors_are_reported(client, mock):
 
 # ------------------------------------------------------------------ Italian trains
 
-def test_italian_train(client, mock):
-    day = future_day(5)
-    res = client.post("/api/lookup/it-train", json={"number": "2549", "date": day}).json()
+def _clear_boards():
+    db.execute("DELETE FROM cache WHERE key LIKE 'rfi-board-%'")  # boards are kept for a minute
+
+
+def _add_italian_trip(client, day):
+    res = client.post("/api/lookup/it-train", json={"number": "2549", "date": day, "from_name": "Bari Centrale"}).json()
     c = res["candidates"][0]
-    assert c["origin_code"] == "S11119" and [s["name"] for s in c["stops"]] == ["Bari Centrale", "Gioia Del Colle", "Taranto"]
-    r = client.post("/api/trips", json={"kind": "it_rail", "date": day, "number": "2549", "origin_code": "S11119",
-                                        "origin_name": "BARI CENTRALE", "dep_name": "Bari Centrale", "arr_name": "Taranto",
-                                        "dep_code": "S11119", "arr_code": "S11126", "dep_time": "07:05", "arr_time": "08:25"})
+    r = client.post("/api/trips", json={"kind": "it_rail", "date": day, "number": c["number"],
+                                        "dep_name": c["stops"][0]["name"], "arr_name": c["stops"][2]["name"],
+                                        "dep_code": c["stops"][0]["code"], "arr_code": c["stops"][2]["code"],
+                                        "trip_id": c["trip_id"], "stops": c["stops"], "operator": c["operator"],
+                                        "dep_time": "07:05", "arr_time": "08:25"})
     assert r.status_code == 200, r.text
-    tid = r.json()["id"]
-    trips = [db.get_trip(tid)]
-    n = asyncio.run(scheduler.record_italian_runs(trips, now_utc().date().isoformat()))
-    assert n == 1
-    st = client.get(f"/api/trips/{tid}/stats").json()
+    return c, db.get_trip(r.json()["id"])
+
+
+def test_rfi_station_names_match_timetable_names(client, mock):
+    from app.providers import rfi
+    idx = asyncio.run(rfi.stations())
+
+    def m(name):
+        hit = rfi.match(name, idx)
+        return hit[1] if hit else None
+
+    assert m("BARI CENTRALE") == "BARI CENTRALE" and m("Gioia Del Colle") == "GIOIA DEL COLLE"
+    assert m("FIRENZE S.MARIA NOVELLA") == "FIRENZE SANTA MARIA NOVELLA"
+    assert m("CIVITANOVA MARCHE") == "CIVITANOVA MARCHE-MONTEGRANARO"
+    assert m("Rho Fiera Milano") == "RHO FIERA"
+    assert m("Trieste Aeroporto") == "TRIESTE AIRPORT"
+    assert m("REGGIO EMILIA AV") == "REGGIO EMILIA AV MEDIOPADANA" and m("REGGIO EMILIA") == "REGGIO EMILIA"
+    assert m("Bologna C.le/AV") == "BOLOGNA C.LE/AV" and m("BOLOGNA CENTRALE") == "BOLOGNA CENTRALE"
+    assert m("S.DONA' DI PIAVE") == "S.DONA' DI PIAVE-JESOLO"
+    assert m("Forli'") == "FORLI'"
+    assert m("Nowhere Junction") is None
+
+
+def test_rfi_board_parsing(mock):
+    from app.providers import rfi
+    html = ('<table id="monitor">'
+            + mock.rfi_row("2549", "TARANTO", "07:05", delay="12", platform="4", now=True, note="CARROZZA 1 IN CODA")
+            + mock.rfi_row("3047", "LECCO", "07:10", delay="Cancellato")
+            + mock.rfi_row("2965", "GALLARATE", "07:20", delay="RITARDO", note="IN RITARDO-DELAYED")
+            + "</table>")
+    a, b, c = rfi.parse_board(html)
+    assert (a["number"], a["delay"], a["platform"], a["now"], a["operator"], a["category"], a["station"]) == \
+        ("2549", 12, "4", True, "TRENITALIA", "REG", "TARANTO")
+    assert a["note"] == "CARROZZA 1 IN CODA" and a["day"] == "20261208" and a["time"] == "07:05"
+    assert b["cancelled"] and b["delay"] is None and not b["now"]
+    assert c["delay"] is None and c["delay_unknown"] and not c["cancelled"]
+    assert rfi.find([a, b, c], "REG 2549") is a and rfi.find([a, b, c], "999") is None
+
+
+def test_rfi_board_parsing_real_page():
+    from pathlib import Path
+    from app.providers import rfi
+    rows = rfi.parse_board((Path(__file__).parent / "data" / "rfi_arrivals.html").read_text())
+    assert [(r["number"], r["operator"], r["station"], r["time"], r["delay"]) for r in rows] == [
+        ("9944", "ITALO", "ROMA TERMINI", "21:45", 140), ("8830", "FRECCIAROSSA", "BARI CENTRALE", "23:25", 45)]
+    assert rows[0]["category"] == "ALTA VELOCITA'" and rows[0]["platform"] is None and not rows[0]["now"]
+
+
+def test_italian_train_lookup_and_live(client, mock):
+    from app import italy
+    day = future_day(5)
+    stations = client.get("/api/search/it-stations", params={"q": "Bari Centrale"}).json()["results"]
+    assert [x["name"] for x in stations] == ["Bari Centrale"]  # its bus stop is left out
+    c, trip = _add_italian_trip(client, day)
+    assert c["name"] == "REG 2549" and c["operator"] == "Trenitalia" and c["board_index"] == 0
+    assert [s["name"] for s in c["stops"]] == ["Bari Centrale", "Gioia Del Colle", "Taranto"]
+    assert [s["name"] for s in trip["options"]["it"]["stops"]] == ["Bari Centrale", "Gioia Del Colle", "Taranto"]
+    assert (trip["dep_lat"], trip["arr_lon"], trip["operator"]) == (41.1178, 17.2154, "Trenitalia")
+    dep, arr = parse_dt(trip["sched_dep"]), parse_dt(trip["sched_arr"])
+    row, boards = mock.rfi_row, mock.rfi_boards
+
+    def poll(at, prev):
+        _clear_boards()
+        return asyncio.run(italy.live_status(trip, prev, now=at))
+
+    s0 = poll(dep - timedelta(minutes=80), {})
+    assert not s0["found"] and s0["status"] == "Not on the departure board yet"
+    boards[("595", "d")] = [row("2549", "TARANTO", "07:05", platform="3")]
+    s1 = poll(dep - timedelta(minutes=50), s0)
+    assert (s1["found"], s1["phase"], s1["status"], s1["platform"]) == (True, "departure", "On time", "3")
+    boards[("595", "d")] = [row("2549", "TARANTO", "07:05", delay="5", platform="4")]
+    s2 = poll(dep + timedelta(minutes=2), s1)
+    assert s2["dep_delay_now"] == 5 and s2["platform"] == "4" and s2["platform_changed"]
+    assert s2["dep_est"] == iso(dep + timedelta(minutes=5)) and s2["status"] == "5 min late"
+    # It leaves: off the departure board, on the next stop's arrival board.
+    boards[("595", "d")] = []
+    boards[("1500", "a")] = [row("2549", "BARI CENTRALE", "07:45", delay="7", arrivals=True)]
+    s3 = poll(dep + timedelta(minutes=9), s2)
+    assert s3["dep_act"] == iso(dep + timedelta(minutes=5)) and s3["phase"] == "running"
+    assert s3["status"] == "Running 7 min late, next stop Gioia Del Colle" and s3["arr_est"] == iso(arr + timedelta(minutes=7))
+    boards[("1500", "a")] = []
+    boards[("2700", "a")] = [row("2549", "BARI CENTRALE", "08:25", delay="9", platform="2", arrivals=True)]
+    s4 = poll(arr - timedelta(minutes=5), s3)
+    assert (s4["phase"], s4["status"], s4["arr_platform"]) == ("arrival", "Arriving 9 min late", "2")
+    boards[("2700", "a")] = []
+    s5 = poll(arr + timedelta(minutes=12), s4)
+    assert s5["arr_act"] == iso(arr + timedelta(minutes=9)) and s5["status"] == "Arrived 9 min late"
+    n = len(mock.calls)
+    assert poll(arr + timedelta(minutes=20), s5) == s5 and len(mock.calls) == n  # finished: nothing to read
+    st = client.get(f"/api/trips/{trip['id']}/stats").json()
     p = st["panels"][0]
-    assert p["n"] == 1 and p["recent"][0]["delay"] == 7.0
+    assert p["n"] == 1 and p["recent"][0]["delay"] == 9.0 and p["source"] == "rfi"
     assert st["verdict"]["label"] == "Too few runs to judge"
+    # Away from the trip's own screens, the app links to the station board.
+    t = client.get(f"/api/trips/{trip['id']}").json()
+    assert t["track_url"] == "https://iechub.rfi.it/ArriviPartenze/ArrivalsDepartures/Monitor?placeId=595&arrivals=False"
+
+
+def test_italian_train_cancelled_and_rfi_down(client, mock, monkeypatch):
+    from app import italy
+    from app.providers import rfi
+    from app.providers.http import ProviderError
+    _c, trip = _add_italian_trip(client, future_day(6))
+    dep = parse_dt(trip["sched_dep"])
+    mock.rfi_boards[("595", "d")] = [mock.rfi_row("2549", "TARANTO", "07:05", delay="Cancellato", note="SOPPRESSO")]
+    _clear_boards()
+    s = asyncio.run(italy.live_status(trip, {}, now=dep - timedelta(minutes=30)))
+    assert s["cancelled"] and s["status"] == "Cancelled" and s["reason"] is None
+
+    async def down(*a, **k):
+        raise ProviderError("rfi", "HTTP 503: busy", 503)
+    monkeypatch.setattr(rfi, "board", down)
+    s = asyncio.run(italy.live_status(trip, {}, now=dep - timedelta(minutes=30)))
+    assert not s["found"] and s["status"] == "Live data unavailable" and "503" in s["error"]
+
+
+def test_italian_history_from_arrival_board(client, mock):
+    from zoneinfo import ZoneInfo
+    from app import italy
+    _c, trip = _add_italian_trip(client, future_day(7))
+    today = now_utc().astimezone(ZoneInfo("Europe/Rome")).date()
+    sched = datetime.combine(today, datetime.min.time().replace(hour=8, minute=25), tzinfo=ZoneInfo("Europe/Rome"))
+    mock.rfi_boards[("2700", "a")] = [mock.rfi_row("2549", "BARI CENTRALE", "08:25", delay="4", arrivals=True)]
+    _clear_boards()
+    assert asyncio.run(italy.track_runs([trip], sched - timedelta(minutes=10))) == 0
+    mock.rfi_boards[("2700", "a")] = []
+    _clear_boards()
+    assert asyncio.run(italy.track_runs([trip], sched + timedelta(minutes=6))) == 1
+    obs = db.observations("it_rail", "IT2549")
+    assert len(obs) == 1 and obs[0]["arr_delay"] == 4 and obs[0]["service_date"] == today.isoformat()
+    # A train that isn't on the board by 30 min after its time doesn't run that day: nothing is noted.
+    tomorrow = sched + timedelta(days=1)
+    _clear_boards()
+    assert asyncio.run(italy.track_runs([trip], tomorrow + timedelta(minutes=31))) == 0
+    assert asyncio.run(italy.track_runs([trip], tomorrow + timedelta(minutes=40))) == 0
+    assert len(db.observations("it_rail", "IT2549")) == 1
 
 
 # ------------------------------------------------------------------ routes & leave time

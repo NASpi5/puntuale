@@ -22,7 +22,8 @@ A private trip companion that runs on your own server and installs on your phone
 | Flight long-run delay stats (median, percentiles), flight lookup by number + date | [AeroDataBox](https://aerodatabox.com/) via RapidAPI or API.Market | Free Basic plan: 400 units/month; app caps itself at `AERODATABOX_MAX_UNITS_PER_MONTH` | `AERODATABOX_API_KEY` |
 | UK rail history (up to a year per service) | National Rail HSP on the [Rail Data Marketplace](https://raildata.org.uk/) | Free | `HSP_API_KEY` |
 | UK rail live departures and platforms | Darwin Live Departure Board on the Rail Data Marketplace | Free | `LDB_API_KEY` |
-| Italian trains (live) | Trenitalia ViaggiaTreno (unofficial) | Free, no key | – |
+| Italian train timetables (find a train by number, its stops) | [Transitous](https://transitous.org/api/) | Free for open-source, non-commercial apps | `TRANSITOUS_CONTACT` |
+| Italian trains live (delay, platform, cancellations, all operators) and their delay history | RFI station boards ([iechub.rfi.it](https://iechub.rfi.it/ArriviPartenze/ArrivalsDepartures/Home)), the screens in every Italian station | Free, no key; read only while one of your trains is due at a station | – |
 | Journeys in London | [TfL Unified API](https://api-portal.tfl.gov.uk/) | Free (key optional) | `TFL_APP_KEY` |
 | Journeys elsewhere, address search | [Transitous](https://transitous.org/api/) | Free for open-source, non-commercial apps | `TRANSITOUS_CONTACT` |
 | UK postcode lookup | postcodes.io | Free, no key | – |
@@ -44,8 +45,10 @@ Getting the keys:
 - **TfL** (optional): [api-portal.tfl.gov.uk](https://api-portal.tfl.gov.uk/).
 
 Notes on the data:
-- Trenitalia publishes no delay history, so Puntuale records every run of the Italian trains you track,
-  from the day you add the trip. The picture sharpens each day.
+- Italian railways publish no delay history, so Puntuale notes how late each Italian train you track reaches
+  your station every day, from the day you add the trip: a train stays on RFI's arrival board, with its
+  delay, until it pulls in. The picture sharpens each day.
+- ViaggiaTreno's API answers scripts with 403 (it's meant for its own web page), so Puntuale doesn't use it.
 - FlightAware's Personal tier only reaches ~10 days back; Puntuale keeps every finished flight it sees,
   so history for routes you fly grows over time.
 - AeroDataBox's on-time share is estimated from its delay percentiles (marked "about").
@@ -122,7 +125,8 @@ curl -s 'http://127.0.0.1:8330/api/debug/flightaware?ident=RYR8346' | head -c 20
 curl -s 'http://127.0.0.1:8330/api/debug/aerodatabox?number=FR8346&delays=1'
 curl -s 'http://127.0.0.1:8330/api/debug/hsp?from=LST&to=SSD&from_time=0440&to_time=0441&from_date=2026-11-01&to_date=2026-11-27&days=WEEKDAY'
 curl -s 'http://127.0.0.1:8330/api/debug/ldb?crs=LST&to=SSD'
-curl -s 'http://127.0.0.1:8330/api/debug/viaggiatreno?number=9580'
+curl -s 'http://127.0.0.1:8330/api/debug/rfi?station=Bari%20Centrale&arrivals=1'
+curl -s 'http://127.0.0.1:8330/api/debug/it-train?number=2549&date=2026-12-04&from=Bari%20Centrale'
 ```
 
 The Rail Data Marketplace gateway is slow at times and allows ~1 request/second; HSP calls are spaced and

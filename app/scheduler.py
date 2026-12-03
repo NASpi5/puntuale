@@ -1,19 +1,20 @@
-"""Background loop: sends due reminders, polls live status on travel day, records Italian train runs,
-and refreshes history once a day. Everything is persisted, so restarts don't lose reminders."""
+"""Background loop: sends due reminders, polls live status on travel day, notes how late tracked Italian
+trains arrive, and refreshes history once a day. Everything is persisted, so restarts don't lose reminders."""
 from __future__ import annotations
 
 import asyncio
 import logging
 from datetime import timedelta
 
-from . import config, db, live, reminders, stats
-from .providers import flightaware, ntfy, viaggiatreno
+from . import config, db, italy, live, reminders, stats
+from .providers import flightaware, ntfy
 from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, tz
 
 log = logging.getLogger("puntuale.scheduler")
 _attempts: dict[int, int] = {}
 _last_live: dict[int, float] = {}
+_last_track = [0.0]
 STALE_AFTER = timedelta(hours=3)
 
 
@@ -31,6 +32,7 @@ async def tick(now=None):
     now = now or now_utc()
     await send_due_reminders(now)
     await poll_live(now)
+    await track_italian(now)
     await maintenance(now)
 
 
@@ -107,7 +109,6 @@ async def maintenance(now=None) -> None:
         return
     db.cache_put(hour_key, True)
     local = now.astimezone(tz(config.HOME_TZ))
-    rome = now.astimezone(tz("Europe/Rome"))
     trips = upcoming_trips(now, days_back=2, days_ahead=45)
     # 1) Leave-by times for trips in the next 36 h, recomputed once with that day's timetable.
     for trip in trips:
@@ -117,11 +118,7 @@ async def maintenance(now=None) -> None:
             got = await reminders.compute_leave(trip)
             db.merge_options(trip["id"], {"leave": {**(got or leave), "recomputed": trip["local_date"]}})
             reminders.sync_auto(db.get_trip(trip["id"]))
-    # 2) Italian trains: record today's run late in the evening, and yesterday's early in the morning.
-    if rome.hour in (23, 4):
-        day = rome.date() if rome.hour == 23 else rome.date() - timedelta(days=1)
-        await record_italian_runs(trips, day.isoformat())
-    # 3) Daily history refresh for upcoming flights (every 2nd day, to stay inside the free FlightAware budget).
+    # 2) Daily history refresh for upcoming flights (every 2nd day, to stay inside the free FlightAware budget).
     if local.hour == 3 and flightaware.configured():
         for trip in trips:
             if trip["kind"] == "flight" and parse_dt(trip["sched_dep"]) > now and local.toordinal() % 2 == 0:
@@ -129,31 +126,23 @@ async def maintenance(now=None) -> None:
                     await stats.trip_stats(trip, refresh=False)
                 except Exception:  # noqa: BLE001
                     log.exception("history refresh failed for trip %s", trip["id"])
-    # 4) Tidy up old cache rows.
+    # 3) Tidy up old cache rows.
     if local.hour == 4:
         cutoff = iso(now - timedelta(days=90))
         db.execute("DELETE FROM cache WHERE fetched_at<? AND key NOT LIKE 'centre-%'", (cutoff,))
 
 
-async def record_italian_runs(trips: list[dict], day: str) -> int:
-    done = 0
-    seen = set()
-    for trip in trips:
-        if trip["kind"] != "it_rail" or not trip.get("vt_origin_code"):
-            continue
-        k = (trip["code"], trip.get("dep_name"), trip.get("arr_name"))
-        if k in seen:
-            continue
-        seen.add(k)
-        try:
-            data = await viaggiatreno.andamento(trip["vt_origin_code"], trip["code"], day)
-        except ProviderError as exc:
-            log.info("ViaggiaTreno %s %s: %s", trip["code"], day, exc.message)
-            continue
-        if not data:
-            continue
-        run = viaggiatreno.parse_run(data, day, trip.get("dep_code"), trip.get("dep_name"),
-                                     trip.get("arr_code"), trip.get("arr_name"))
-        if viaggiatreno.record(run, f"IT{trip['code']}"):
-            done += 1
-    return done
+async def track_italian(now=None) -> int:
+    """Every minute or so: read the arrival board for tracked Italian trains that are due about now."""
+    now = now or now_utc()
+    if now.timestamp() - _last_track[0] < 60:
+        return 0
+    _last_track[0] = now.timestamp()
+    trips = [t for t in upcoming_trips(now, days_back=2, days_ahead=45) if t["kind"] == "it_rail"]
+    if not trips:
+        return 0
+    try:
+        return await italy.track_runs(trips, now)
+    except ProviderError as exc:
+        log.info("Italian train tracking: %s", exc.message)
+        return 0
