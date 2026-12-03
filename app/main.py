@@ -532,7 +532,14 @@ async def trip_routes(tid: int, refresh: bool = False):
     if not trip:
         raise HTTPException(404, "Trip not found")
     onward = await routing.ways_from_arrival(trip, refresh=refresh, live=live.get_cached(tid))
-    return {"onward": onward, "leave": (trip.get("options") or {}).get("leave"),
+    # Where to head for at the start: the airport's own station or stop (not its runway reference point), or the station.
+    departure = None
+    if trip.get("dep_lat") is not None and trip.get("dep_lon") is not None:
+        lat, lon = trip["dep_lat"], trip["dep_lon"]
+        if trip["kind"] == "flight":
+            lat, lon = await routing.airport_access(trip.get("dep_code"), lat, lon)
+        departure = {"name": trip.get("dep_name") or trip.get("dep_code"), "lat": lat, "lon": lon}
+    return {"onward": onward, "leave": (trip.get("options") or {}).get("leave"), "departure": departure,
             "attribution": {"tfl": "Powered by TfL Open Data", "transitous": "https://transitous.org/sources/",
                             "osm": "© OpenStreetMap contributors"}}
 

@@ -271,6 +271,10 @@ def test_airport_routes_use_the_airport_station(client, mock, monkeypatch):
     n = len(asked)
     client.get(f"/api/trips/{r.json()['id']}/routes?refresh=1")
     assert len(asked) == n  # looked up once, then kept
+    out = client.post("/api/trips", json={"kind": "flight", "date": future_day(12), "number": "FR8346", "dep": "STN",
+                                          "arr": "BRI", "dep_time": "06:25", "arr_time": "10:05"}).json()
+    dep = client.get(f"/api/trips/{out['id']}/routes").json()["departure"]
+    assert (dep["lat"], dep["lon"]) == (51.88883, 0.26087)  # "Directions to Stansted" points at the station too
 
 
 def _airborne_flight(client):

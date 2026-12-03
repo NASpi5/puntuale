@@ -460,3 +460,12 @@ details.fold + details.fold { border-top: 1px solid var(--line); padding-top: 14
 .map-stats b { display: block; font: 700 22px/1.1 var(--display); }
 .map-stats span { font-size: 13px; color: var(--muted); }
 .mapcard .src { margin: 0; padding: 8px 14px 11px; border-top: 1px solid var(--line); }
+
+/* the way to the airport or station in your maps app */
+.leave .maplink { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; padding: 8px 14px 8px 11px; border-radius: 12px;
+  font-weight: 600; font-size: 15px; text-decoration: none; color: var(--on-yellow); background: rgba(18, 26, 51, .1); }
+.leave.late .maplink { color: #fff; background: rgba(255, 255, 255, .14); }
+.getthere { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--surface); border-radius: 16px; padding: 12px 14px; margin: 0 0 12px; }
+.getthere > div { flex: 1; min-width: 160px; }
+.getthere b { display: block; font: 700 21px/1.1 var(--display); }
+.getthere span { font-size: 14px; color: var(--muted); }

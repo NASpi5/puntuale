@@ -865,12 +865,20 @@ function legChips(o) {
 }
 function geoLink(lat, lon, label) { return `geo:${lat},${lon}?q=${lat},${lon}(${encodeURIComponent(label || "Destination")})`; }
 
-/* The yellow block: when to leave, and the lines that get you there. */
+/* The yellow block: when to leave, the lines that get you there, and the way there in your maps app. */
 function renderLeave(d, t) {
   const el = $("#c-leave");
-  const leave = d.leave;
+  const leave = d.leave, dep = d.departure;
   if (!el) return;
-  if (!leave || !leave.at || t.state === "past" || new Date(t.sched_dep) < new Date()) { el.innerHTML = ""; return; }
+  if (t.state === "past" || new Date(t.sched_dep) < new Date()) { el.innerHTML = ""; return; }
+  const where = dep ? (t.kind === "flight" ? shortName(dep.name) || dep.name : dep.name) : "";
+  const maps = dep ? `<a class="maplink" href="${esc(geoLink(dep.lat, dep.lon, dep.name))}">${ic("map", "sm")} Directions to ${esc(where)}</a>` : "";
+  if (!leave || !leave.at) {
+    el.innerHTML = dep ? `<div class="getthere"><div><b>Getting to ${esc(where)}</b>
+      ${state.places.length ? "" : `<span>Add your home in Settings for a time to leave.</span>`}</div>
+      <a class="btn tonal" href="${esc(geoLink(dep.lat, dep.lon, dep.name))}">${ic("map", "sm")} Open in maps</a></div>` : "";
+    return;
+  }
   const late = new Date(leave.at) < new Date() && new Date(t.sched_dep) > new Date();
   const legs = (leave.legs && leave.legs.length) ? leave.legs
     : String(leave.summary || "").split(" + ").filter((x) => x && x !== "Walk")
@@ -879,7 +887,8 @@ function renderLeave(d, t) {
     <div class="l-row"><div><span class="l-lab">${late ? "Should have left" : "Leave"} ${esc(leave.from)} by</span><b class="l-time">${fTime(leave.at)}</b></div>
       <div class="l-dur">${esc(dur(leave.minutes))}</div></div>
     ${legs.length ? `<div class="legs">${legs.map((l) => linePill(l.mode, l.line)).join(SEP)}</div>` : ""}
-    <div class="l-sub">Gets you there ${leave.buffer_min} min before departure${leave.estimated ? " (estimate)" : ""}.</div></div>`;
+    <div class="l-sub">Gets you there ${leave.buffer_min} min before departure${leave.estimated ? " (estimate)" : ""}.</div>
+    ${maps}</div>`;
 }
 
 function renderRoutes(d, t) {
