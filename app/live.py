@@ -5,7 +5,7 @@ import json
 import logging
 from datetime import timedelta
 
-from . import db, italy, refdata
+from . import db, italy, refdata, tickets
 from .providers import aerodatabox, flightaware, ldb
 from .providers.http import NotConfigured, ProviderError
 from .util import iso, minutes_between, now_utc, parse_dt, tz
@@ -198,6 +198,11 @@ def diff_alerts(trip: dict, live: dict, state: dict, settings: dict) -> tuple[li
         alerts.append({"title": f"🛬 {name} has arrived{(' ' + when) if when else ''}",
                        "message": "Tap for ways home / to the centre." + (f" Baggage belt {live['baggage']}." if live.get("baggage") else ""),
                        "priority": 3, "tags": ["house"]})
+        if flight:
+            tix = tickets.for_trip(trip)
+            if tix and tix["source"] == "known":
+                alerts[-1]["actions"] = [{"action": "view", "label": l["name"][:40], "url": l["url"]}
+                                         for l in tix["links"][:2]]
         new["arrived"] = True
     return alerts, new
 

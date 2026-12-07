@@ -955,7 +955,8 @@ function renderLeave(d, t) {
     <div class="l-row"><div><span class="l-lab">${late ? "Should have left" : "Leave"} ${esc(leave.from)} by</span><b class="l-time">${fTime(leave.at)}</b></div>
       <div class="l-dur">${esc(dur(leave.minutes))}</div></div>
     ${legs.length ? `<div class="legs">${legs.map((l) => linePill(l.mode, l.line)).join(SEP)}</div>` : ""}
-    <div class="l-sub">Gets you there ${leave.buffer_min} min before departure${leave.estimated ? " (estimate)" : ""}.</div>
+    <div class="l-sub">${leave.arrive ? `${fDay(leave.at, t.dep_tz)}: in at ${fTime(leave.arrive)}, ` : `${fDay(leave.at, t.dep_tz)}: `}${leave.buffer_min} min before departure${leave.estimated
+      ? ". Estimate: no timetable for that day yet, checked again nearer the time" : `, on that day's timetable`}.</div>
     ${maps}</div>`;
 }
 
@@ -979,13 +980,23 @@ function renderRoutes(d, t) {
     if (r.error && !(r.options || []).length) h += `<p class="note">${esc(r.error)}</p>`;
     for (const o of (r.options || []).slice(0, 3)) {
       const changes = o.transfers ? `${o.transfers} ${o.transfers === 1 ? "change" : "changes"}` : "Direct";
+      const tz = r.provider === "tfl" ? "Europe/London" : t.arr_tz;
+      const wait = o.wait_min >= 45 ? `<span class="wait">${esc(dur(o.wait_min))} wait</span>` : "";
       h += `<div class="opt"><div class="opt-top"><b>${esc(dur(o.minutes))}</b>
+        ${o.start ? `<span class="when">${fTime(o.start, tz)} → ${fTime(o.end, tz)}</span>` : ""}${wait}
         <span class="muted">${changes}${o.fare ? `, £${o.fare.toFixed(2)}` : ""}</span></div><div class="legs">${legChips(o)}</div></div>`;
     }
     h += `<a class="btn text" href="${esc(mapsLink(r.lat, r.lon))}" ${OUT}>${ic("map", "sm")} Directions</a>`;
     body += `<div class="panel route-target">${h}</div>`;
   }
-  const lead = (on.routes || []).length ? `<p class="small muted" style="margin:-4px 4px 10px">From ${esc(on.from)}</p>` : "";
+  const lead = (on.routes || []).length ? `<p class="small muted" style="margin:-4px 4px 10px">From ${esc(on.from)}${on.when
+    ? `, leaving about ${fTime(on.when, t.arr_tz)} on ${fDay(on.when, t.arr_tz)} (timetables for that time of day)` : ""}</p>` : "";
+  const tx = d.tickets;
+  if (tx && (tx.links || []).length) {
+    body = `<div class="panel tickets"><h3>${ic("ticket", "sm")} ${esc(tx.title)}</h3>
+      ${tx.links.map((l) => `<a class="tix" href="${esc(l.url)}" ${OUT}><b>${esc(l.name)}</b>${l.note ? `<span>${esc(l.note)}</span>` : ""}</a>`).join("")}
+      ${tx.source === "known" ? "" : `<p class="note" style="margin:8px 0 0">Links search the web for the operators on these routes.</p>`}</div>` + body;
+  }
   const attr = [];
   if ((on.routes || []).some((r) => r.provider === "tfl")) attr.push("Powered by TfL Open Data");
   if ((on.routes || []).some((r) => r.provider === "transitous")) attr.push(`Routing by <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous and its data sources</a>, © OpenStreetMap contributors`);

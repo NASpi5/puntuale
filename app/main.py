@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import booking, config, db, italy, itinerary, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats
+from . import booking, config, db, italy, itinerary, live, livemap, lookup, photos, refdata, reminders, routing, scheduler, stats, tickets
 from .providers import aerodatabox, flightaware, hsp, ldb, ntfy, rfi, tfl, transitous
 from .providers.http import ProviderError, aclose, request
 from .util import haversine_km, iso, local_to_utc, now_utc, parse_dt, tz
@@ -581,7 +581,11 @@ async def trip_routes(tid: int, refresh: bool = False):
     trip = db.get_trip(tid)
     if not trip:
         raise HTTPException(404, "Trip not found")
-    if refresh and parse_dt(trip["sched_dep"]) > now_utc():  # the refresh button: work out the time to leave again too
+    stale = reminders.leave_stale(trip) and db.cache_get(f"leave-retry-{tid}", max_age_s=3600) is None
+    if (refresh or stale) and parse_dt(trip["sched_dep"]) > now_utc():
+        # The refresh button, or a time to leave from older code or an old timetable: work it out again.
+        if stale:
+            db.cache_put(f"leave-retry-{tid}", True)
         try:
             await asyncio.wait_for(reminders.compute_leave(trip, refresh=True), timeout=20)
         except (asyncio.TimeoutError, ProviderError):
@@ -601,7 +605,9 @@ async def trip_routes(tid: int, refresh: bool = False):
         if trip["kind"] == "flight":
             lat, lon = await routing.airport_access(trip.get("dep_code"), lat, lon)
         departure = {"name": trip.get("dep_name") or trip.get("dep_code"), "lat": lat, "lon": lon}
+    tix = tickets.for_trip(trip, onward.get("routes")) if not conn["after"] else None
     return {"onward": onward, "leave": (trip.get("options") or {}).get("leave"), "departure": departure,
+            "tickets": tix,
             "attribution": {"tfl": "Powered by TfL Open Data", "transitous": "https://transitous.org/sources/",
                             "osm": "© OpenStreetMap contributors"}}
 

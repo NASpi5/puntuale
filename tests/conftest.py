@@ -245,9 +245,13 @@ class Mock:
              "fare": {"totalCost": 2140}},
         ]}
 
-    def transitous_plan(self):
+    def transitous_plan(self, request=None):
+        # Leaves 5 min after the asked-for time, like a real planner (fixed date when called without a request).
+        t = (request.url.params.get("time") if request is not None else None) or "2026-12-03T09:25:00Z"
+        start = datetime.fromisoformat(t.replace("Z", "+00:00")) + timedelta(minutes=5)
+        fmt = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
         return {"requestParameters": {}, "debugOutput": {}, "from": {}, "to": {}, "direct": [], "previousPageCursor": "", "nextPageCursor": "",
-                "itineraries": [{"duration": 3600, "startTime": "2026-12-03T09:30:00Z", "endTime": "2026-12-03T10:30:00Z", "transfers": 0, "id": "1",
+                "itineraries": [{"duration": 3600, "startTime": fmt(start), "endTime": fmt(start + timedelta(hours=1)), "transfers": 0, "id": "1",
                                  "legs": [{"mode": "WALK", "duration": 300, "from": {"name": "Airport"}, "to": {"name": "Bari Aeroporto"}},
                                           {"mode": "REGIONAL_RAIL", "duration": 1200, "displayName": "FM2", "headsign": "Bari Centrale",
                                            "from": {"name": "Bari Aeroporto"}, "to": {"name": "Bari Centrale"}, "agencyName": "Ferrotramviaria"},
@@ -355,7 +359,7 @@ class Mock:
             if path == "/api/v6/trip":
                 return httpx.Response(200, json=self.tr_trip(request.url.params["tripId"]))
             if path == "/api/v6/plan":
-                return httpx.Response(200, json=self.transitous_plan())
+                return httpx.Response(200, json=self.transitous_plan(request))
             if path == "/api/v1/geocode" and request.url.params.get("type") == "STOP" and \
                     request.url.params.get("text", "").lower() in ("bari centrale", "taranto"):
                 i = 2 if request.url.params["text"].lower() == "taranto" else 0

@@ -795,3 +795,65 @@ def test_one_run_splits_a_there_and_back_trip():
     # No headsign, no turn: unchanged.
     plain = stops2[:3]
     assert one_run(plain, 1, None) == (plain, 1)
+
+
+# ------------------------------------------------------------------ time of day, stale leave times, tickets
+
+def test_stale_leave_is_worked_out_again(client, mock, monkeypatch):
+    """A leave-by time stored by older code (no version) is replaced the next time the trip is opened."""
+    from app import reminders
+    client.post("/api/places", json={"name": "Home", "lat": 51.508, "lon": -0.128, "is_home": True})
+    day = future_day(14)
+    tid = _flight(client, day, "AZ201", "LCY", "LIN", "10:05", "12:55")
+    db.merge_options(tid, {"leave": {"at": f"{day}T07:11:00Z", "legs": [{"mode": "rail", "line": "Windrush"}],
+                                     "for_date": day, "computed_at": iso(now_utc())}})
+    assert reminders.leave_stale(db.get_trip(tid))
+    calls = []
+
+    async def fake(trip, refresh=False):
+        calls.append(trip["id"])
+        trip["options"] = db.merge_options(trip["id"], {"leave": {"at": f"{day}T07:10:00Z", "v": reminders.LEAVE_VERSION,
+                                                                  "for_date": day, "computed_at": iso(now_utc())}})
+        return trip["options"]["leave"]
+    monkeypatch.setattr(reminders, "compute_leave", fake)
+    client.get(f"/api/trips/{tid}/routes")
+    client.get(f"/api/trips/{tid}/routes")
+    assert calls == [tid] and not reminders.leave_stale(db.get_trip(tid))
+
+
+def test_rank_counts_the_wait_at_that_time_of_day():
+    from app import routing
+    when = datetime(2026, 12, 17, 23, 30, tzinfo=UTC)
+    train = {"start": "2026-12-18T05:30:00Z", "end": "2026-12-18T05:50:00Z", "minutes": 20,
+             "legs": [{"mode": "rail", "line": "R2"}]}
+    night_bus = {"start": "2026-12-17T23:45:00Z", "end": "2026-12-18T00:35:00Z", "minutes": 50,
+                 "legs": [{"mode": "bus", "line": "N16"}]}
+    gone = {"start": "2026-12-17T23:00:00Z", "end": "2026-12-17T23:20:00Z", "minutes": 20,
+            "legs": [{"mode": "rail", "line": "R3"}]}
+    ranked = routing.rank([train, night_bus, gone], when)
+    assert [routing.signature(o) for o in ranked] == [("N16",), ("R2",)]
+    assert ranked[1]["wait_min"] == 360 and ranked[0]["wait_min"] == 15
+    assert routing.signature(routing.rank([train, night_bus])[0]) == ("R2",)  # without a time: quickest
+
+
+def test_tickets_for_known_airport_and_fallbacks():
+    from app import tickets
+    bcn = tickets.for_trip({"kind": "flight", "arr_code": "BCN", "arr_city": "Barcelona"})
+    assert bcn["source"] == "known" and bcn["title"] == "Tickets into Barcelona"
+    assert any("aerobusbcn.com" in l["url"] for l in bcn["links"])
+    routes = [{"options": [{"legs": [{"mode": "walk"}, {"mode": "bus", "agency": "Moovit Bus Co"}]}]}]
+    other = tickets.for_trip({"kind": "flight", "arr_code": "XXX", "arr_city": "Nowhere"}, routes)
+    assert other["source"] == "operators" and other["links"][0]["name"] == "Moovit Bus Co"
+    assert tickets.for_trip({"kind": "flight", "arr_code": "XXX", "arr_city": "Nowhere"})["source"] == "search"
+    assert tickets.for_trip({"kind": "uk_rail", "arr_code": "KGX"}) is None
+    for code, links in tickets._known().items():
+        assert len(code) == 3 and links and all(l["url"].startswith("https://") for l in links)
+
+
+def test_landed_alert_has_ticket_buttons():
+    from app import live
+    trip = {"id": 1, "kind": "flight", "code": "VY7821", "arr_code": "BCN", "arr_city": "Barcelona", "dep_tz": "Europe/London"}
+    alerts, _ = live.diff_alerts(trip, {"found": True, "dep_act": "x", "arr_act": "x", "arr_delay_now": 2}, {},
+                                 {"delay_alert_min": 15})
+    landed = alerts[-1]
+    assert "arrived" in landed["title"] and landed["actions"][0]["url"] == "https://www.aerobusbcn.com"

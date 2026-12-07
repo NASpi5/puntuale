@@ -80,14 +80,24 @@ def signature(o: dict) -> tuple:
     return tuple((lg.get("line") or lg.get("mode") or "") for lg in o.get("legs") or [] if lg.get("mode") != "walk")
 
 
-def rank(options: list[dict]) -> list[dict]:
-    """One option per route (the first to leave), best route first."""
+def wait_min(o: dict, when: datetime | None) -> float:
+    start = parse_dt(o.get("start"))
+    return max(0.0, (start - when).total_seconds() / 60) if start and when else 0.0
+
+
+def rank(options: list[dict], when: datetime | None = None) -> list[dict]:
+    """One option per route (the first to leave after `when`), best route first. The wait until it leaves counts
+    like time on board: late at night a route whose first train is at 05:30 drops below the night bus."""
     first: dict[tuple, dict] = {}
     for o in options:
+        start = parse_dt(o.get("start"))
+        if when and start and start < when - timedelta(minutes=2):
+            continue  # already gone by the time you get there
         k = signature(o)
         if k not in first or (o.get("start") or "") < (first[k].get("start") or ""):
             first[k] = o
-    return sorted(first.values(), key=score)
+    out = [{**o, "wait_min": round(wait_min(o, when))} if when else o for o in first.values()]
+    return sorted(out, key=lambda o: score(o) + wait_min(o, when))
 
 
 def _bucket(dt: datetime) -> str:
@@ -204,7 +214,7 @@ async def ways_from_arrival(trip: dict, refresh: bool = False, live: dict | None
     routes = []
     for (kind, label, dst), res in zip(targets, results):
         routes.append({"kind": kind, "label": label, "lat": dst["lat"], "lon": dst["lon"],
-                       **res, "options": rank(res.get("options") or [])})
+                       **res, "options": rank(res.get("options") or [], when)})
     note = None
     if not targets:
         note = ("Add a home or place in Settings (or a 'staying at' address on the trip) to see ways onward."

@@ -157,6 +157,23 @@ def fmt_delay_short(m) -> str:
     return f"{m} min late" if m > 0 else ("on time" if m == 0 else f"{-m} min early")
 
 
+# Bump when the way the leave-by time is worked out changes, so times stored by older code are worked out again.
+LEAVE_VERSION = 2
+LEAVE_MAX_AGE = timedelta(days=3)  # timetables change (engineering works, Sunday service): check again
+
+
+def leave_stale(trip: dict, now=None) -> bool:
+    """A stored leave-by time that older code or an old timetable worked out, for a trip still to come."""
+    now = now or now_utc()
+    leave = (trip.get("options") or {}).get("leave")
+    if not leave or parse_dt(trip["sched_dep"]) <= now:
+        return False
+    if leave.get("v") != LEAVE_VERSION or leave.get("for_date") != trip.get("local_date"):
+        return True
+    done = parse_dt(leave.get("computed_at"))
+    return done is None or now - done > LEAVE_MAX_AGE
+
+
 async def compute_leave(trip: dict, refresh: bool = False) -> dict | None:
     """Route from your nearest saved place to the departure point and store the leave-by time on the trip."""
     settings = db.get_settings()
@@ -177,7 +194,8 @@ async def compute_leave(trip: dict, refresh: bool = False) -> dict | None:
     leave = {"at": best.get("start"), "minutes": best.get("minutes"), "summary": summary, "from": g["from"],
              "legs": [{"mode": l.get("mode"), "line": l.get("line")} for l in legs],
              "provider": g.get("provider"), "buffer_min": buffer, "estimated": bool(best.get("estimated")),
-             "computed_at": iso(now_utc()), "for_date": trip.get("local_date")}
+             "computed_at": iso(now_utc()), "for_date": trip.get("local_date"), "v": LEAVE_VERSION,
+             "arrive": best.get("end"), "target_arrival": g.get("target_arrival"), "to": trip.get("dep_name")}
     trip["options"] = db.merge_options(trip["id"], {"leave": leave})
     return leave
 

@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import timedelta
 
-from . import config, db, italy, live, reminders, stats
+from . import config, db, italy, itinerary, live, reminders, stats
 from .providers import flightaware, ntfy
 from .providers.http import ProviderError
 from .util import iso, now_utc, parse_dt, tz
@@ -94,9 +94,13 @@ async def poll_live(now=None, force_trip: int | None = None) -> None:
         live.store(trip["id"], status, new_state)
         if not settings.get("live_alerts", True) or (trip.get("options") or {}).get("live_alerts") is False:
             continue
+        if any(a.get("actions") for a in alerts) and \
+                itinerary.connections(trip, itinerary.legs_of(trip, db.list_trips()))["after"]:
+            alerts = [{k: v for k, v in a.items() if k != "actions"} for a in alerts]  # you change planes: no tickets
         for a in alerts:
             try:
-                await ntfy.send(a["title"], a["message"], a["tags"], a["priority"], reminders.click_url(trip["id"]))
+                await ntfy.send(a["title"], a["message"], a["tags"], a["priority"], reminders.click_url(trip["id"]),
+                                actions=a.get("actions"))
             except ProviderError as exc:
                 log.warning("live alert not sent: %s", exc.message)
 
@@ -110,7 +114,8 @@ async def maintenance(now=None) -> None:
     db.cache_put(hour_key, True)
     local = now.astimezone(tz(config.HOME_TZ))
     trips = upcoming_trips(now, days_back=2, days_ahead=45)
-    # 1) Leave-by times for trips in the next 36 h, recomputed once with that day's timetable.
+    # 1) Leave-by times for trips in the next 36 h, recomputed once with that day's timetable; stale ones further out.
+    budget = 3
     for trip in trips:
         dep = parse_dt(trip["sched_dep"])
         leave = (trip.get("options") or {}).get("leave") or {}
@@ -118,6 +123,10 @@ async def maintenance(now=None) -> None:
             got = await reminders.compute_leave(trip)
             db.merge_options(trip["id"], {"leave": {**(got or leave), "recomputed": trip["local_date"]}})
             reminders.sync_auto(db.get_trip(trip["id"]))
+        elif reminders.leave_stale(trip, now) and budget > 0:  # older code or an old timetable worked it out
+            budget -= 1
+            if await reminders.compute_leave(trip):
+                reminders.sync_auto(db.get_trip(trip["id"]))
     # 2) Daily history refresh for upcoming flights (every 2nd day, to stay inside the free FlightAware budget).
     if local.hour == 3 and flightaware.configured():
         for trip in trips:

@@ -12,7 +12,7 @@ def configured() -> bool:
 
 
 async def send(title: str, message: str, tags: list[str] | None = None, priority: int = 3,
-               click: str | None = None) -> None:
+               click: str | None = None, actions: list[dict] | None = None) -> None:
     if not configured():
         raise NotConfigured(PROVIDER, "NTFY_URL / NTFY_TOPIC not set")
     body = {"topic": config.NTFY_TOPIC, "title": title[:250], "message": message[:3500] or title,
@@ -21,6 +21,8 @@ async def send(title: str, message: str, tags: list[str] | None = None, priority
         body["tags"] = tags
     if click:
         body["click"] = click
+    if actions:  # buttons on the notification, e.g. {"action": "view", "label": "Tickets", "url": ...}
+        body["actions"] = actions[:3]
     headers = {"Authorization": f"Bearer {config.NTFY_TOKEN}"} if config.NTFY_TOKEN else {}
     await request(PROVIDER, "POST", config.NTFY_URL, json=body, headers=headers, retries=2)
     db.add_usage(PROVIDER, 1, 0)
