@@ -224,6 +224,18 @@ async function fillPhotos(trips) {
   }
 }
 
+/* The time between two legs: a connection, or the days you spend there. */
+function stopover(a, b) {
+  if (!a.sched_arr) return "";
+  const min = (new Date(b.sched_dep) - new Date(a.sched_arr)) / 60000;
+  if (min <= 0) return "";
+  const where = a.arr_city || shortName(a.arr_name) || a.arr_code || "";
+  if (min <= 24 * 60) return `${dur(min)} connection${where ? ` in ${where}` : ""}`;
+  const days = Math.round(min / 1440);
+  return `${days} ${days === 1 ? "day" : "days"}${where ? ` in ${where}` : ""}`;
+}
+const stopRow = (txt) => (txt ? `<div class="stopover"><span>${esc(txt)}</span></div>` : "");
+
 /* ---------------------------------------------------------------- trips list */
 const bookingKey = (ref) => String(ref || "").replace(/\s+/g, "").toUpperCase();
 function km(a1, o1, a2, o2) {
@@ -276,7 +288,7 @@ function postcard(g, big) {
         <div class="pc-top"><span class="pill yellow">${esc(whenLabel(t))}</span>${right}</div>
         <div class="pc-city"><h2>${esc(destTitle(d))}</h2><p>${esc(groupDates(g))}${!many && destStation(d) ? `<br>${esc(destStation(d))}` : ""}</p></div>
       </div></a>
-    ${g.legs.map((x) => stub(x, many && new Set(g.legs.map((y) => fDay(y.sched_dep, y.dep_tz))).size > 1)).join("")}</article>`;
+    ${g.legs.map((x, i) => (i ? stopRow(stopover(g.legs[i - 1], x)) : "") + stub(x, many && new Set(g.legs.map((y) => fDay(y.sched_dep, y.dep_tz))).size > 1)).join("")}</article>`;
 }
 function pastRow(g) {
   const d = g.dest, n = g.legs.length;
@@ -286,7 +298,8 @@ function pastRow(g) {
 }
 
 async function viewTrips() {
-  app.innerHTML = bar(`Puntuale<small>${esc(fDayLong(new Date().toISOString(), homeTz()))}</small>`, false, [settingsBtn()])
+  app.innerHTML = `<header class="bar"><h1 class="brand"><img class="mark" src="/icons/favicon.svg" alt="" width="34" height="34">
+      <span>Puntuale<small>${esc(fDayLong(new Date().toISOString(), homeTz()))}</small></span></h1>${settingsBtn()}</header>`
     + `<main><div class="sk tall"></div><div class="sk"></div></main>`
     + `<button class="fab" id="fab">${ic("add")} Add trip</button>`;
   bindBar();
@@ -697,17 +710,19 @@ function fold(title, summary, body = "") {
     <div class="fold-body">${body}</div>`;
 }
 
-/* Every leg on the same booking, this one marked. */
+/* Every leg on the same booking as one itinerary, this one marked, with the time on the ground between them. */
 function sameBooking(t) {
   const legs = [t, ...(t.booking_legs || [])].sort((a, b) => new Date(a.sched_dep) - new Date(b.sched_dep));
   if (legs.length < 2) return "";
   const ref = String(t.booking_ref || "").trim().toUpperCase();
-  return `<nav class="booking" aria-label="Legs on booking ${esc(ref)}"><h3>On booking ${esc(ref)}</h3>
-    ${legs.map((l) => {
-      const inner = `<b>${esc(l.dep_code || l.dep_name || "")} ${ic(KIND[l.kind].icon, "sm")} ${esc(l.arr_code || l.arr_name || "")}</b>
-        <span>${esc(fDay(l.sched_dep, l.dep_tz))}, ${fTime(l.sched_dep, l.dep_tz)}</span>`;
-      return l.id === t.id ? `<span class="leg here" aria-current="page">${inner}<em>This trip</em></span>` : `<a class="leg" href="#/trip/${l.id}">${inner}</a>`;
-    }).join("")}</nav>`;
+  const row = (l) => {
+    const inner = `<span class="it-time">${fTime(l.sched_dep, l.dep_tz)}</span>
+      <span class="it-route"><b>${esc(l.dep_code || l.dep_name || "")}</b>${ic(KIND[l.kind].icon, "sm")}<b>${esc(l.arr_code || l.arr_name || "")}</b></span>
+      <span class="it-meta">${esc([l.code, fDay(l.sched_dep, l.dep_tz)].filter(Boolean).join(", "))}</span>`;
+    return l.id === t.id ? `<div class="it-leg here" aria-current="page">${inner}</div>` : `<a class="it-leg" href="#/trip/${l.id}">${inner}</a>`;
+  };
+  return `<nav class="itin" aria-label="Itinerary for booking ${esc(ref)}"><h3>Booking ${esc(ref)}</h3>
+    ${legs.map((l, i) => (i ? stopRow(stopover(legs[i - 1], l)) : "") + row(l)).join("")}</nav>`;
 }
 
 /* A booking's legs checked against each other: a connection saved on the wrong day, or the booking reference
@@ -754,7 +769,7 @@ function pass(t) {
   const facts = [];
   if (t.code) facts.push([t.kind === "flight" ? "Flight" : "Train", t.code]);
   if (t.operator) facts.push(["Operator", t.operator]);
-  if (t.booking_ref) facts.push(["Booking ref", t.booking_ref]);
+  if (t.booking_ref && !(t.booking_legs || []).length) facts.push(["Booking ref", t.booking_ref]);
   if (t.seat) facts.push(["Seat", t.seat]);
   return `<article class="pass" aria-label="Trip summary">
     <div class="pass-top">
@@ -851,36 +866,55 @@ function periodTxt(p) {
   return `${a} – ${b}`;
 }
 
+const shortDate = (d) => (d ? fmt(String(d).length === 10 ? d + "T12:00:00Z" : d, "UTC", { day: "numeric", month: "short" }) : "");
+
+/* Recent runs as a chart: late above the line, early below it, the on-time limit dashed. */
+function runsChart(p) {
+  const runs = [...p.recent].reverse();
+  const limit = p.on_time_limit || 15;
+  const late = runs.map((r) => (r.cancelled ? 0 : Math.max(0, r.delay || 0)));
+  const early = runs.map((r) => (r.cancelled ? 0 : Math.max(0, -(r.delay || 0))));
+  const top = Math.max(limit * 2, ...late), bottom = Math.max(10, ...early);
+  const UP = 84, DOWN = 22;  // px above and below the zero line
+  const cols = runs.map((r, i) => {
+    const tip = `${shortDate(r.date)}: ${r.cancelled ? "cancelled" : delayTxt(r.delay)}`;
+    if (r.cancelled) return `<div class="rc" title="${esc(tip)}"><i class="x" style="bottom:${DOWN}px;height:${UP}px"></i></div>`;
+    const cls = late[i] > 30 ? "vlate" : late[i] > limit ? "late" : "ok";
+    const bar = late[i] > 0 ? `<i class="${cls}" style="bottom:${DOWN}px;height:${Math.max(2, Math.round((late[i] / top) * UP))}px"></i>`
+      : `<i class="early" style="top:${UP}px;height:${Math.max(2, Math.round((early[i] / bottom) * DOWN))}px"></i>`;
+    return `<div class="rc" title="${esc(tip)}">${bar}</div>`;
+  }).join("");
+  const worst = Math.max(...late);
+  return `<figure class="runs-fig" aria-label="Delay on the last ${runs.length} runs">
+    <div class="runs" style="height:${UP + DOWN}px">
+      <span class="rl limit" style="bottom:${DOWN + Math.round((limit / top) * UP)}px"><em>+${limit} min</em></span>
+      <span class="rl zero" style="bottom:${DOWN}px"><em>on time</em></span>
+      ${worst > limit * 2 ? `<span class="rl top" style="bottom:${DOWN + UP}px"><em>+${Math.round(worst)} min</em></span>` : ""}
+      ${cols}</div>
+    <figcaption class="runs-cap"><span>${esc(shortDate(runs[0].date))}</span><span>Last ${runs.length} ${p.source === "aerodatabox" ? "flights" : "runs"}</span><span>${esc(shortDate(runs[runs.length - 1].date))}</span></figcaption></figure>`;
+}
+
 function panelBody(p, main) {
   const unit = p.source === "aerodatabox" ? "flights" : "runs";
   let html = "";
   if (main) {
-    html += `<div class="punct"><div class="big-num">${Math.round(p.on_time_pct)}<small>%</small></div><div>
-      <div class="punct-lines">${p.estimated ? "about " : ""}on time (within ${p.on_time_limit} min of the ${esc(p.basis)} time)<br>
-      based on <b>${p.n}</b> ${unit}${p.period_from ? ", " + esc(periodTxt(p)) : ""}</div></div></div>`;
+    html += `<div class="punct"><div class="big-num">${Math.round(p.on_time_pct)}<small>%</small></div>
+      <p class="punct-lines">${p.estimated ? "About " : ""}<b>on time</b>, ${p.basis === "departure" ? "leaving" : "arriving"} within ${p.on_time_limit} min of schedule.
+      <br>${p.n} ${unit}${p.period_from ? `, ${esc(periodTxt(p))}` : ""}.</p></div>`;
   }
   if (p.within) {
-    html += `<div class="pct-row">${Object.entries(p.within).map(([k, v]) => `<div><b>${v == null ? "—" : Math.round(v) + "%"}</b><span>within ${esc(k)} min</span></div>`).join("")}</div>`;
+    html += `<div class="pct-row">${Object.entries(p.within).map(([k, v]) => `<div><b>${v == null ? "–" : Math.round(v) + "%"}</b><span>within ${esc(k)} min</span></div>`).join("")}</div>`;
   } else {
     html += `<div class="pct-row">
-      <div><b>${esc(delayTxt(p.median))}</b><span>typical delay</span></div>
-      <div><b>${p.p90 == null ? "—" : esc(delayTxt(p.p90))}</b><span>9 in 10 are within</span></div>
-      <div><b>${p.late30_pct == null ? "—" : Math.round(p.late30_pct) + "%"}</b><span>30+ min late${p.cancelled != null ? " or cancelled" : ""}</span></div></div>`;
+      <div><b>${esc(delayTxt(p.median))}</b><span>Typical</span></div>
+      <div><b>${p.p90 == null ? "–" : esc(delayTxt(p.p90))}</b><span>1 in 10 later than</span></div>
+      <div><b>${p.late30_pct == null ? "–" : Math.round(p.late30_pct) + "%"}</b><span>30 min+ late${p.cancelled != null ? " or cancelled" : ""}</span></div></div>`;
   }
-  if (p.buckets) {
+  if (main && p.recent && p.recent.length >= 3) html += runsChart(p);
+  else if (p.buckets) {
     const tone = { good: "seg-good", ok: "seg-ok", warn: "seg-warn", bad: "seg-bad" };
     html += `<div class="stack">${p.buckets.filter((b) => b.pct > 0).map((b) => `<span class="${tone[b.tone]}" style="width:${b.pct}%"></span>`).join("")}</div>
       <div class="legend">${p.buckets.filter((b) => b.count > 0).map((b) => `<span><i class="${tone[b.tone]}"></i>${esc(b.label)} ${Math.round(b.pct)}%</span>`).join("")}</div>`;
-  }
-  if (main && p.recent && p.recent.length >= 3) {
-    const runs = [...p.recent].reverse();
-    const max = Math.max(30, ...runs.map((r) => r.delay || 0));
-    html += `<div class="runs" aria-label="Recent runs">${runs.map((r) => {
-      if (r.cancelled) return `<div class="r x" style="height:100%" title="${esc(r.date)} cancelled"></div>`;
-      const d = Math.max(0, r.delay || 0), h = Math.max(8, Math.round((d / max) * 100));
-      const cls = d > 30 ? "vlate" : d > p.on_time_limit ? "late" : "";
-      return `<div class="r ${cls}" style="height:${h}%" title="${esc(r.date)} ${esc(delayTxt(r.delay))}"></div>`;
-    }).join("")}</div><div class="runs-cap"><span>${esc(runs[0].date || "")}</span><span>Recent runs, taller is later</span><span>${esc(runs[runs.length - 1].date || "")}</span></div>`;
   }
   if (p.percentiles && p.percentiles.length && !main) {
     const pick = p.percentiles.filter((x) => [50, 75, 90].includes(x.p));
@@ -934,12 +968,7 @@ function renderLeave(d, t) {
   if (!el) return;
   if (t.state === "past" || new Date(t.sched_dep) < new Date()) { el.innerHTML = ""; return; }
   const before = t.connection && t.connection.before;
-  if (before) {  // you're already there: you arrive on the previous leg of the booking
-    el.innerHTML = `<div class="getthere"><div><b>Connection from ${esc(before.code || "your previous leg")}</b>
-      <span>It gets in at ${fTime(before.sched_arr, before.arr_tz)}, ${esc(dur(before.minutes))} before this ${t.kind === "flight" ? "flight" : "train"} leaves.</span></div>
-      <a class="btn tonal" href="#/trip/${before.id}">${ic("open", "sm")} ${esc(before.code || "Previous leg")}</a></div>`;
-    return;
-  }
+  if (before) { el.innerHTML = ""; return; }  // you're already there: the itinerary shows the connection
   const where = dep ? (t.kind === "flight" ? shortName(dep.name) || dep.name : dep.name) : "";
   const maps = dep ? `<a class="maplink" href="${esc(mapsLink(dep.lat, dep.lon))}" ${OUT}>${ic("map", "sm")} Directions to ${esc(where)}</a>` : "";
   if (!leave || !leave.at) {
@@ -954,10 +983,13 @@ function renderLeave(d, t) {
       .map((x) => ({ mode: LINE[x.toLowerCase().replace(/\s+line$/, "")] ? "subway" : "rail", line: x }));
   el.innerHTML = `<div class="leave${late ? " late" : ""}">
     <div class="l-row"><div><span class="l-lab">${late ? "Should have left" : "Leave"} ${esc(leave.from)} by</span><b class="l-time">${fTime(leave.at)}</b></div>
-      <div class="l-dur">${esc(dur(leave.minutes))}</div></div>
+      <div class="l-dur">${esc(dur(leave.minutes))} door to door</div></div>
     ${legs.length ? `<div class="legs">${legs.map((l) => linePill(l.mode, l.line)).join(SEP)}</div>` : ""}
-    <div class="l-sub">${leave.arrive ? `Arrive ${fTime(leave.arrive)}, ` : "Arrive "}${esc(dur(leave.buffer_min))} before departure. ${leave.estimated
-      ? "Estimated: no timetable for that day yet, checked again nearer the time." : `${esc(fDay(leave.at, t.dep_tz))} timetable.`}</div>
+    <ol class="day">
+      <li><b>${fTime(leave.at)}</b><span>Leave</span></li>
+      ${leave.arrive ? `<li><b>${fTime(leave.arrive)}</b><span>${esc(where)}</span></li>` : ""}
+      <li><b>${fTime(t.sched_dep, t.dep_tz)}</b><span>${t.kind === "flight" ? "Departs" : "Train leaves"}</span></li></ol>
+    ${leave.estimated ? `<div class="l-sub">Estimated: there's no timetable for that day yet. Puntuale checks again nearer the time.</div>` : ""}
     ${maps}</div>`;
 }
 
@@ -965,15 +997,7 @@ function renderRoutes(d, t) {
   renderLeave(d, t);
   const el = $("#c-routes");
   const on = d.onward;
-  if (on.connection) {
-    const c = on.connection, to = c.arr_city || shortName(c.arr_name) || c.arr_code || "";
-    const place = t.kind === "flight" ? "airport" : "station";
-    el.innerHTML = fold("Your connection", `${c.code || "Next leg"} to ${to} at ${fTime(c.sched_dep, c.dep_tz)}, ${dur(c.minutes)} to change`,
-      `<div class="panel"><p style="margin:0 0 12px">${esc(c.code || "Your next leg")} to ${esc(to)} leaves at <b>${fTime(c.sched_dep, c.dep_tz)}</b>,
-        ${esc(dur(c.minutes))} after you get in. You stay at the ${place}.</p>
-        <a class="btn tonal" href="#/trip/${c.id}">${ic("open", "sm")} Open ${esc(c.code || "the next leg")}</a></div>`);
-    return;
-  }
+  if (on.connection) { el.hidden = true; return; }  // the itinerary at the top already shows the connection
   let body = "";
   if (on.note) body += `<div class="panel"><p class="note" style="margin:0">${esc(on.note)}</p></div>`;
   for (const r of on.routes || []) {
@@ -1118,7 +1142,7 @@ const CENTRES = [
 
 async function viewSettings() {
   clearTimers();
-  app.innerHTML = bar("Settings", true, [themeBtn()]) + `<main id="set"><div class="sk"></div><div class="sk"></div></main>`;
+  app.innerHTML = bar("Settings", true) + `<main id="set"><div class="sk"></div><div class="sk"></div></main>`;
   bindBar();
   try {
     const [s, c] = await Promise.all([api("/settings"), api("/config")]);
@@ -1128,35 +1152,46 @@ async function viewSettings() {
   const prov = (key, name, extra) => `<div class="provider"><span class="dot ${P[key].configured ? "on" : ""}"></span><div class="grow">
     <div class="t1">${esc(name)}</div><div class="t2 small muted">${P[key].configured ? esc(extra || "Connected") : "Not configured"}</div></div></div>`;
   $("#set").innerHTML = `
-    <div class="card"><h2>Your places</h2>
-      <p class="note" style="margin-top:0">Used for "time to leave" and the ways home. Coordinates sent for routing are rounded to about 100 m.
-      Searching sends what you type to Transitous / postcodes.io; "Use my location" stays on your phone and Pi.</p>
-      <ul class="list">${state.places.map((p) => `<li><span class="muted">${ic(p.is_home ? "home" : "pin", "sm")}</span><div class="grow"><div class="t1">${esc(p.name)}${p.is_home ? ` <span class="chip primary">Home</span>` : ""}</div>
-        <div class="t2">${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}</div></div><button class="icon-btn" data-del-place="${p.id}" aria-label="Delete">${ic("delete", "sm")}</button></li>`).join("") || `<li class="muted">No places yet.</li>`}</ul>
-      <hr class="soft"><label class="f">Find a place<div class="typeahead"><input class="in" id="p-q" placeholder="Postcode, address or station" autocomplete="off"></div></label>
-      <div class="row"><label class="f">Name<input class="in" id="p-name" placeholder="Home"></label>
-      <label class="f">&nbsp;<button class="btn tonal block" id="p-gps" type="button">${ic("gps", "sm")} Use my location</button></label></div>
-      <ul class="list"><li><div class="grow t1">This is home</div><label class="switch"><input type="checkbox" id="p-home" ${state.places.some((p) => p.is_home) ? "" : "checked"}><span></span></label></li></ul>
-      <p class="small muted" id="p-coords"></p>
-      <div class="actions"><button class="btn" id="p-save">Save place</button></div></div>
+    <div class="card"><h2>Places</h2>
+      <ul class="list">${state.places.map((p) => `<li><span class="place-ic">${ic(p.is_home ? "home" : "pin", "sm")}</span><div class="grow"><div class="t1">${esc(p.name)}</div>
+        <div class="t2">${p.is_home ? "Home, " : ""}${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}</div></div><button class="icon-btn" data-del-place="${p.id}" aria-label="Delete ${esc(p.name)}">${ic("delete", "sm")}</button></li>`).join("") || `<li class="muted">No places yet. Add home for leave-by times and the way back.</li>`}</ul>
+      <details class="add-place"${state.places.length ? "" : " open"}><summary>${ic("add", "sm")} Add a place</summary>
+        <label class="f">Find a place<div class="typeahead"><input class="in" id="p-q" placeholder="Postcode, address or station" autocomplete="off"></div></label>
+        <div class="row"><label class="f">Name<input class="in" id="p-name" placeholder="Home"></label>
+        <label class="f">&nbsp;<button class="btn tonal block" id="p-gps" type="button">${ic("gps", "sm")} Use my location</button></label></div>
+        <div class="set-row"><div class="t1">This is home</div><label class="switch"><input type="checkbox" id="p-home" ${state.places.some((p) => p.is_home) ? "" : "checked"}><span></span></label></div>
+        <p class="small muted" id="p-coords"></p>
+        <div class="actions"><button class="btn" id="p-save">Save place</button></div></details>
+      <p class="note">Routing only ever sees your places rounded to about 100 m. Search text goes to Transitous and postcodes.io; your location stays on your phone and Pi.</p></div>
 
     <div class="card"><h2>Reminders</h2>
-      <div class="row"><label class="f">Night-before reminder<input class="in" type="time" id="s-night" value="${esc(s.night_before_time)}"></label>
-      <label class="f">Check-in reminder (h before)<input class="in" type="number" min="1" max="72" id="s-checkin" value="${s.checkin_hours}"></label></div>
-      <div class="row"><label class="f">At the airport (min before)<input class="in" type="number" min="30" max="300" id="s-abuf" value="${s.airport_buffer_min}"></label>
-      <label class="f">At the station (min before)<input class="in" type="number" min="0" max="120" id="s-sbuf" value="${s.station_buffer_min}"></label></div>
-      <ul class="list" style="margin-top:8px">
-        <li><div class="grow t1">Pack & passport (night before; same morning for afternoon departures)</div><label class="switch"><input type="checkbox" id="s-nb" ${s.night_before_enabled ? "checked" : ""}><span></span></label></li>
-        <li><div class="grow t1">Online check-in</div><label class="switch"><input type="checkbox" id="s-ci" ${s.checkin_enabled ? "checked" : ""}><span></span></label></li>
-        <li><div class="grow t1">Time to leave</div><label class="switch"><input type="checkbox" id="s-lv" ${s.leave_enabled ? "checked" : ""}><span></span></label></li>
-        <li><div class="grow t1">Live alerts on travel day</div><label class="switch"><input type="checkbox" id="s-live" ${s.live_alerts ? "checked" : ""}><span></span></label></li></ul>
-      <div class="row"><label class="f">Alert flight delays from (min)<input class="in" type="number" min="5" max="120" id="s-fd" value="${s.delay_alert_min}"></label>
-      <label class="f">Alert train delays from (min)<input class="in" type="number" min="1" max="60" id="s-td" value="${s.train_delay_alert_min}"></label></div>
-      <label class="f">Packing list for flights (one per line)<textarea class="in" id="s-clf">${esc(s.checklist_flight.join("\n"))}</textarea></label>
+      <div class="set-group">
+        <div class="set-row"><div><div class="t1">Pack and passport</div><div class="t2">The evening before, or that morning for afternoon trips</div></div>
+          <label class="switch"><input type="checkbox" id="s-nb" ${s.night_before_enabled ? "checked" : ""}><span></span></label></div>
+        <div class="set-row sub"><label class="t1" for="s-night">Evening reminder at</label><input class="in sm" type="time" id="s-night" value="${esc(s.night_before_time)}"></div>
+      </div>
+      <div class="set-group">
+        <div class="set-row"><div class="t1">Online check-in</div><label class="switch"><input type="checkbox" id="s-ci" ${s.checkin_enabled ? "checked" : ""}><span></span></label></div>
+        <div class="set-row sub"><label class="t1" for="s-checkin">Before departure</label><span class="unit"><input class="in sm" type="number" min="1" max="72" id="s-checkin" value="${s.checkin_hours}"><em>h</em></span></div>
+      </div>
+      <div class="set-group">
+        <div class="set-row"><div class="t1">Time to leave</div><label class="switch"><input type="checkbox" id="s-lv" ${s.leave_enabled ? "checked" : ""}><span></span></label></div>
+        <div class="set-row sub"><label class="t1" for="s-abuf">At the airport</label><span class="unit"><input class="in sm" type="number" min="30" max="300" id="s-abuf" value="${s.airport_buffer_min}"><em>min before</em></span></div>
+        <div class="set-row sub"><label class="t1" for="s-sbuf">At the station</label><span class="unit"><input class="in sm" type="number" min="0" max="120" id="s-sbuf" value="${s.station_buffer_min}"><em>min before</em></span></div>
+      </div>
+      <div class="set-group">
+        <div class="set-row"><div class="t1">Live alerts on travel day</div><label class="switch"><input type="checkbox" id="s-live" ${s.live_alerts ? "checked" : ""}><span></span></label></div>
+        <div class="set-row sub"><label class="t1" for="s-fd">Flight delays from</label><span class="unit"><input class="in sm" type="number" min="5" max="120" id="s-fd" value="${s.delay_alert_min}"><em>min</em></span></div>
+        <div class="set-row sub"><label class="t1" for="s-td">Train delays from</label><span class="unit"><input class="in sm" type="number" min="1" max="60" id="s-td" value="${s.train_delay_alert_min}"><em>min</em></span></div>
+      </div>
+      <label class="f">Packing list for flights, one per line<textarea class="in" id="s-clf">${esc(s.checklist_flight.join("\n"))}</textarea></label>
       <label class="f">Packing list for trains<textarea class="in" id="s-clt">${esc(s.checklist_train.join("\n"))}</textarea></label>
       <label class="f">"City centre" when you land in London<select class="in" id="s-centre">${CENTRES.map((x) => `<option ${x.name === s.london_centre.name ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
-      <p class="note">Changes apply to trips you add or edit from now on.</p>
-      <div class="actions"><button class="btn" id="s-save">Save</button></div></div>
+      <div class="actions spread"><span class="small muted">Applies to trips you add or edit from now on.</span><button class="btn" id="s-save">Save</button></div></div>
+
+    <div class="card"><h2>Appearance</h2>
+      <div class="seg" id="theme-seg" role="radiogroup" aria-label="Appearance">
+        ${[["system", "Automatic"], ["light", "Light"], ["dark", "Dark"]].map(([k, l]) => `<button type="button" role="radio" data-theme-pick="${k}">${l}</button>`).join("")}</div></div>
 
     <div class="card"><h2>Notifications</h2>
       <p class="muted" style="margin-top:0">Pushed to your ntfy server, topic <b>${esc(P.ntfy.topic)}</b>. Subscribe to it in the ntfy app on your Pixel.</p>
@@ -1183,6 +1218,19 @@ async function viewSettings() {
       Flight data: FlightAware, AeroDataBox. Italian trains: RFI station boards, timetables via Transitous. Destination photos: Wikimedia Commons contributors, credited on each trip.
       Typeface: Barlow by Jeremy Tribby (SIL Open Font License).</p>
       ${window.PuntualeApp ? `<div class="actions"><button class="btn tonal" id="a-server">Change server address</button></div>` : ""}</div>`;
+
+  // appearance: automatic follows the phone
+  const themeNow = () => { try { return localStorage.getItem("theme") || "system"; } catch (e) { return "system"; } };
+  const markTheme = () => $$("[data-theme-pick]").forEach((b) => { const on = b.dataset.themePick === themeNow(); b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
+  markTheme();
+  $$("[data-theme-pick]").forEach((b) => b.addEventListener("click", () => {
+    const k = b.dataset.themePick;
+    try { if (k === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", k); } catch (e) { /* storage blocked */ }
+    const t = k === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : k;
+    document.documentElement.setAttribute("data-theme", t);
+    try { if (window.PuntualeApp) window.PuntualeApp.setTheme(t); } catch (e) { /* not in the app */ }
+    markTheme();
+  }));
 
   // places
   const pq = $("#p-q");

@@ -368,7 +368,7 @@ def _trip_out(trip: dict, full: bool = False) -> dict:
         legs = itinerary.legs_of(trip, db.list_trips())
         out["booking_legs"] = [
             {k: t.get(k) for k in ("id", "kind", "code", "dep_code", "arr_code", "dep_name", "arr_name", "arr_city",
-                                   "sched_dep", "dep_tz")}
+                                   "sched_dep", "dep_tz", "sched_arr", "arr_tz")}
             for t in legs if t["id"] != trip["id"]]
         out["booking_issues"] = itinerary.issues(legs)
         out["connection"] = itinerary.connections(trip, legs)
