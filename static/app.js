@@ -163,7 +163,7 @@ function bindBar() {
     b.innerHTML = ic(themeIcon());
   }));
 }
-const errorCard = (e) => `<div class="card"><h2>${ic("refresh")} Couldn't load</h2><p class="muted">${esc(e.message || e)}</p></div>`;
+const errorCard = (e) => `<div class="card"><h2>Couldn't load</h2><p class="muted">${esc(e.message || e)}</p></div>`;
 
 /* ---------------------------------------------------------------- chips */
 function verdictChip(v) {
@@ -217,7 +217,8 @@ async function fillPhotos(trips) {
     $$(`[data-ph="${t.id}"]`).forEach((w) => {
       if ($("img.ph", w)) return;
       w.insertAdjacentHTML("afterbegin", photoImg(p));
-      if (w.classList.contains("hero")) w.insertAdjacentHTML("beforeend", creditHtml(p));
+      const cr = $("#ph-credit");
+      if (w.classList.contains("hero") && cr) cr.innerHTML = creditHtml(p);
       revealPhotos(w);
     });
   }
@@ -275,7 +276,7 @@ function postcard(g, big) {
         <div class="pc-top"><span class="pill yellow">${esc(whenLabel(t))}</span>${right}</div>
         <div class="pc-city"><h2>${esc(destTitle(d))}</h2><p>${esc(groupDates(g))}${!many && destStation(d) ? `<br>${esc(destStation(d))}` : ""}</p></div>
       </div></a>
-    ${g.legs.map((x) => stub(x, many)).join("")}</article>`;
+    ${g.legs.map((x) => stub(x, many && new Set(g.legs.map((y) => fDay(y.sched_dep, y.dep_tz))).size > 1)).join("")}</article>`;
 }
 function pastRow(g) {
   const d = g.dest, n = g.legs.length;
@@ -285,7 +286,7 @@ function pastRow(g) {
 }
 
 async function viewTrips() {
-  app.innerHTML = bar(`Puntuale<small>${esc(fDayLong(new Date().toISOString(), homeTz()))}</small>`, false, [themeBtn(), settingsBtn()])
+  app.innerHTML = bar(`Puntuale<small>${esc(fDayLong(new Date().toISOString(), homeTz()))}</small>`, false, [settingsBtn()])
     + `<main><div class="sk tall"></div><div class="sk"></div></main>`
     + `<button class="fab" id="fab">${ic("add")} Add trip</button>`;
   bindBar();
@@ -639,8 +640,7 @@ async function viewTrip(id) {
   app.innerHTML = `<div class="topbar" id="tb" aria-hidden="true"><span id="tb-title"></span></div>
     <button class="float-btn back" data-act="back" aria-label="Back">${ic("back")}</button>
     <div class="float-tools"><button class="float-btn" id="t-edit" aria-label="Edit trip">${ic("edit")}</button>
-      <button class="float-btn" id="t-refresh" aria-label="Refresh">${ic("refresh")}</button>
-      <button class="float-btn" data-act="theme" aria-label="Day or night">${ic(themeIcon())}</button></div>
+      <button class="float-btn" id="t-refresh" aria-label="Refresh">${ic("refresh")}</button></div>
     <div id="trip"><div class="hero poster-flight"></div><div class="sheet"><div class="sheet-in"><div class="sk"></div><div class="sk"></div></div></div></div>`;
   bindBar();
   $("#t-edit").addEventListener("click", () => {
@@ -670,7 +670,8 @@ async function viewTrip(id) {
       <details class="sec fold" id="c-routes">${fold(onwardTitle(t), "Loading")}</details>
       <details class="sec fold" id="c-rem"></details>
       <details class="sec fold" id="c-check"></details>
-      <details class="sec fold" id="c-details"></details></div></div>`;
+      <details class="sec fold" id="c-details"></details>
+      <div id="ph-credit">${creditHtml(t.photo)}</div></div></div>`;
   if (t.state !== "past") renderLive({ live: t.live, in_window: t.state === "live" }, t);
   revealPhotos($("#trip"));
   if (!t.photo) fillPhotos([t]);
@@ -737,11 +738,10 @@ function bindIssues(t) {
 }
 
 function tripHero(t) {
-  const when = t.state === "past" ? "" : `<span class="pill yellow">${esc(whenLabel(t))}</span>`;
+  const when = t.state === "past" ? "" : `, ${esc(whenLabel(t).toLowerCase())}`;
   return `<header class="hero poster-${POSTER[t.kind]}" data-ph="${t.id}">${photoImg(t.photo)}${posterIcon(t)}
     <div class="hero-text"><h1>${esc(destTitle(t))}</h1>${destStation(t) ? `<p class="hero-station">${esc(destStation(t))}</p>` : ""}
-      <p>${esc(fDayLong(t.sched_dep, t.dep_tz))}${when}</p></div>
-    ${creditHtml(t.photo)}</header>`;
+      <p>${esc(fDayLong(t.sched_dep, t.dep_tz))}${when}</p></div></header>`;
 }
 
 /* The boarding pass: where from and to, when, and the references you get asked for. */
@@ -781,7 +781,8 @@ function renderLive(d, t) {
   if (!el) return;
   const l = d.live;
   if (!d.in_window && !(l && l.found)) {
-    el.innerHTML = `<div class="live-off"><div><b>Live status</b><span>Starts ${LIVE_LEAD[t.kind]} before departure.</span></div>${trackLink(t)}</div>`;
+    const u = t.track_url && TRACK_LABEL[t.kind] ? `<a href="${esc(t.track_url)}" target="_blank" rel="noopener noreferrer">${TRACK_LABEL[t.kind]}</a>` : "";
+    el.innerHTML = `<p class="live-note">Live updates start ${LIVE_LEAD[t.kind]} before departure.${u ? ` ${u}` : ""}</p>`;
     return;
   }
   const url = l && l.fa_id ? `https://www.flightaware.com/live/flight/id/${encodeURIComponent(l.fa_id)}` : t.track_url;
@@ -863,7 +864,7 @@ function panelBody(p, main) {
   } else {
     html += `<div class="pct-row">
       <div><b>${esc(delayTxt(p.median))}</b><span>typical delay</span></div>
-      <div><b>${p.p90 == null ? "—" : esc(delayTxt(p.p90))}</b><span>9 in 10 within</span></div>
+      <div><b>${p.p90 == null ? "—" : esc(delayTxt(p.p90))}</b><span>9 in 10 are within</span></div>
       <div><b>${p.late30_pct == null ? "—" : Math.round(p.late30_pct) + "%"}</b><span>30+ min late${p.cancelled != null ? " or cancelled" : ""}</span></div></div>`;
   }
   if (p.buckets) {
@@ -895,7 +896,7 @@ function renderPunct(st) {
   let html = p ? panelBody(p, true) : `<p class="muted" style="margin:0">No delay data yet.</p>`;
   const others = st.panels.filter((x) => x !== p && !(p && x.label === p.label && x.basis === p.basis));
   if (others.length) {
-    html += `<details class="more"><summary>More data (${others.length})</summary>${others.map((o) => `<div class="panel-mini">
+    html += `<details class="more"><summary>Other sources (${others.length})</summary>${others.map((o) => `<div class="panel-mini">
       <div class="punct-lines"><b>${o.on_time_pct == null ? "–" : Math.round(o.on_time_pct) + "%"}</b> on time (${esc(o.basis)}, within ${o.on_time_limit} min), ${o.n || 0} ${o.source === "aerodatabox" ? "flights" : "runs"}</div>
       ${panelBody(o, false)}</div>`).join("")}</details>`;
   }
@@ -955,8 +956,8 @@ function renderLeave(d, t) {
     <div class="l-row"><div><span class="l-lab">${late ? "Should have left" : "Leave"} ${esc(leave.from)} by</span><b class="l-time">${fTime(leave.at)}</b></div>
       <div class="l-dur">${esc(dur(leave.minutes))}</div></div>
     ${legs.length ? `<div class="legs">${legs.map((l) => linePill(l.mode, l.line)).join(SEP)}</div>` : ""}
-    <div class="l-sub">${leave.arrive ? `${fDay(leave.at, t.dep_tz)}: in at ${fTime(leave.arrive)}, ` : `${fDay(leave.at, t.dep_tz)}: `}${leave.buffer_min} min before departure${leave.estimated
-      ? ". Estimate: no timetable for that day yet, checked again nearer the time" : `, on that day's timetable`}.</div>
+    <div class="l-sub">${leave.arrive ? `Arrive ${fTime(leave.arrive)}, ` : "Arrive "}${esc(dur(leave.buffer_min))} before departure. ${leave.estimated
+      ? "Estimated: no timetable for that day yet, checked again nearer the time." : `${esc(fDay(leave.at, t.dep_tz))} timetable.`}</div>
     ${maps}</div>`;
 }
 
@@ -1127,7 +1128,7 @@ async function viewSettings() {
   const prov = (key, name, extra) => `<div class="provider"><span class="dot ${P[key].configured ? "on" : ""}"></span><div class="grow">
     <div class="t1">${esc(name)}</div><div class="t2 small muted">${P[key].configured ? esc(extra || "Connected") : "Not configured"}</div></div></div>`;
   $("#set").innerHTML = `
-    <div class="card"><h2>${ic("home")} Your places</h2>
+    <div class="card"><h2>Your places</h2>
       <p class="note" style="margin-top:0">Used for "time to leave" and the ways home. Coordinates sent for routing are rounded to about 100 m.
       Searching sends what you type to Transitous / postcodes.io; "Use my location" stays on your phone and Pi.</p>
       <ul class="list">${state.places.map((p) => `<li><span class="muted">${ic(p.is_home ? "home" : "pin", "sm")}</span><div class="grow"><div class="t1">${esc(p.name)}${p.is_home ? ` <span class="chip primary">Home</span>` : ""}</div>
@@ -1139,7 +1140,7 @@ async function viewSettings() {
       <p class="small muted" id="p-coords"></p>
       <div class="actions"><button class="btn" id="p-save">Save place</button></div></div>
 
-    <div class="card"><h2>${ic("bell")} Reminders</h2>
+    <div class="card"><h2>Reminders</h2>
       <div class="row"><label class="f">Night-before reminder<input class="in" type="time" id="s-night" value="${esc(s.night_before_time)}"></label>
       <label class="f">Check-in reminder (h before)<input class="in" type="number" min="1" max="72" id="s-checkin" value="${s.checkin_hours}"></label></div>
       <div class="row"><label class="f">At the airport (min before)<input class="in" type="number" min="30" max="300" id="s-abuf" value="${s.airport_buffer_min}"></label>
@@ -1157,11 +1158,11 @@ async function viewSettings() {
       <p class="note">Changes apply to trips you add or edit from now on.</p>
       <div class="actions"><button class="btn" id="s-save">Save</button></div></div>
 
-    <div class="card"><h2>${ic("bell")} Notifications</h2>
+    <div class="card"><h2>Notifications</h2>
       <p class="muted" style="margin-top:0">Pushed to your ntfy server, topic <b>${esc(P.ntfy.topic)}</b>. Subscribe to it in the ntfy app on your Pixel.</p>
       <div class="actions"><button class="btn tonal" id="n-test">Send a test</button></div></div>
 
-    <div class="card"><h2>${ic("refresh")} Data sources</h2>
+    <div class="card"><h2>Data sources</h2>
       ${prov("flightaware", "FlightAware AeroAPI", `$${P.flightaware.spend.toFixed(2)} of $${P.flightaware.budget.toFixed(2)} budget this month`)}
       ${prov("aerodatabox", "AeroDataBox", `${P.aerodatabox.units} of ${P.aerodatabox.cap || "∞"} units this month (${P.aerodatabox.via})`)}
       ${prov("hsp", "National Rail history (HSP)", `${P.hsp.calls} calls this month`)}
@@ -1171,12 +1172,12 @@ async function viewSettings() {
       ${prov("transitous", "Transitous routing and Italian timetables", `${P.transitous.calls} calls this month`)}
       <p class="note">Keys live in the .env file on the Pi, never in the app.</p></div>
 
-    <div class="card"><h2>${ic("luggage")} Your data</h2>
+    <div class="card"><h2>Your data</h2>
       <p class="muted" style="margin-top:0">Everything is stored in one SQLite file on your server. Nothing is shared; providers only see flight numbers, station codes and rounded coordinates.
       Destination photos are fetched by your Pi from Wikimedia Commons using only the place name, and kept on the Pi.</p>
       <div class="actions"><button class="btn tonal" id="e-export">Export JSON</button><button class="btn danger" id="e-wipe">Delete everything</button></div></div>
 
-    <div class="card"><h2>${ic("clock")} About</h2>
+    <div class="card"><h2>About</h2>
       <p class="small muted" style="margin-top:0">Puntuale ${esc(c.version)} · MIT licence. Rail data: National Rail Enquiries (Darwin/HSP, OGL). Journey planning powered by TfL Open Data and
       <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous</a> (© OpenStreetMap contributors). Airports: mwgg/Airports (MIT). GB stations: davwheat/uk-railway-stations (ODbL).
       Flight data: FlightAware, AeroDataBox. Italian trains: RFI station boards, timetables via Transitous. Destination photos: Wikimedia Commons contributors, credited on each trip.

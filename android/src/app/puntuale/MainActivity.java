@@ -272,7 +272,7 @@ public class MainActivity extends Activity {
 
     /** Match the status and navigation bars to the app's Day/Night theme. */
     private void applyBars(boolean dark) {
-        int bg = dark ? Color.rgb(0x11, 0x12, 0x18) : Color.rgb(0xF3, 0xF4, 0xFA);
+        int bg = dark ? Color.rgb(0x0B, 0x0D, 0x11) : Color.rgb(0xFF, 0xFF, 0xFF);
         Window w = getWindow();
         w.setStatusBarColor(bg);
         w.setNavigationBarColor(bg);

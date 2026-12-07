@@ -1,5 +1,5 @@
 // Offline shell + last-known trip data, so your trips still open at the gate with no signal.
-const SHELL = "puntuale-shell-v3";
+const SHELL = "puntuale-shell-v4";
 const DATA = "puntuale-data-v1";
 const ASSETS = ["/", "/styles.css", "/app.js", "/theme.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png",
   "/fonts/barlow-latin-400-normal.woff2", "/fonts/barlow-latin-500-normal.woff2", "/fonts/barlow-latin-600-normal.woff2",
